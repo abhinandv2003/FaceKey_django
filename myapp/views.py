@@ -1,0 +1,438 @@
+from datetime import datetime
+
+from django.contrib.auth import authenticate, login, logout
+from django.contrib.auth.hashers import check_password, make_password
+from django.contrib.auth.models import User, Group
+from django.db.models import Avg
+from django.http import JsonResponse
+from django.shortcuts import render, redirect
+
+from myapp.models import *
+
+
+# Create your views here.
+def LoginScreen(request):
+    if request.method == 'POST':
+        username = request.POST['username']
+        password = request.POST['password']
+        user=authenticate(request, username=username, password=password)
+        if user is not None:
+            if user.groups.filter(name='admin').exists():
+                login(request, user)
+                return redirect('/myapp/AdminHome/')
+            else:
+                return redirect('/myapp/LoginScreen/')
+        else:
+            return redirect('/myapp/LoginScreen/')
+
+    return render(request,'login_page.html')
+
+def Logout(request):
+    logout(request)
+    return redirect('/myapp/LoginScreen/')
+
+def AdminHome(request):
+    ob=TutorialTable.objects.all()
+    caretaker=CareTakerTable.objects.filter(status='Accepted').count()
+    doubts=DoubtTable.objects.filter(reply='pending').count()
+    average_val = FeedbackTable.objects.aggregate(Avg('rating'))['rating__avg'] or 0
+    formatted_average = round(float(average_val), 1)
+    return render(request,'home_page.html',{'data':ob,'caretaker':caretaker,'doubts':doubts,'average_val':formatted_average})
+
+
+def TutorialVideos(request):
+    video=request.FILES['video']
+    title=request.POST['title']
+    description=request.POST['description']
+    ob=TutorialTable()
+    ob.video=video
+    ob.title=title
+    ob.description=description
+    ob.date=datetime.today()
+    ob.save()
+    return redirect('/myapp/AdminHome/')
+
+def UpdateTutorialVideo(request,id):
+    title=request.POST['title']
+    description=request.POST['description']
+    ob=TutorialTable.objects.get(id=id)
+    ob.title=title
+    ob.description=description
+    if 'video' in request.FILES:
+        video = request.FILES['video']
+        ob.video = video
+        ob.save()
+    ob.date=datetime.today()
+    ob.save()
+    return redirect('/myapp/AdminHome/')
+
+def DeleteTutorialVideo(request,id):
+    TutorialTable.objects.filter(id=id).delete()
+    return redirect('/myapp/AdminHome/')
+
+def Caretakers(request):
+    ob=CareTakerTable.objects.all()
+    return render(request,'view_caretakers.html',{'data':ob})
+
+def AcceptCareTaker(request,id):
+    ob=CareTakerTable.objects.get(id=id)
+    ob.status='Accepted'
+    ob.save()
+    return redirect('/myapp/Caretakers/')
+
+def RejectCareTaker(request,id):
+    ob=CareTakerTable.objects.get(id=id)
+    ob.status='Rejected'
+    ob.save()
+    return redirect('/myapp/Caretakers/')
+
+def AdminViewComplaints(request):
+    ob=ComplaintTable.objects.all()
+    return render(request,'view_complaints.html',{'data':ob})
+
+def ReplyComplaint(request,id):
+    reply=request.POST['reply']
+    ob=ComplaintTable.objects.get(id=id)
+    ob.reply=reply
+    ob.date=datetime.today()
+    ob.save()
+    return redirect('/myapp/AdminViewComplaints/')
+
+def AdminViewDoubts(request):
+    ob=DoubtTable.objects.all()
+    return render(request,'view_doubts.html',{'data':ob})
+
+def ReplyDoubts(request,id):
+    reply=request.POST['reply']
+    ob=DoubtTable.objects.get(id=id)
+    ob.reply=reply
+    ob.date=datetime.today()
+    ob.save()
+    return redirect('/myapp/AdminViewDoubts/')
+
+
+def AdminViewFeedbacks(request):
+    ob = FeedbackTable.objects.all()
+    average_val = FeedbackTable.objects.aggregate(Avg('rating'))['rating__avg'] or 0
+    formatted_average = round(float(average_val), 1)
+    return render(request, 'view_feedbacks.html', {'data': ob,'average': formatted_average})
+
+
+
+
+
+########################################
+def FlutterLogin(request):
+    if request.method == 'POST':
+        username = request.POST['username']
+        password = request.POST['password']
+        user=authenticate(request, username=username, password=password)
+        print(user)
+        if user is not None:
+            if user.groups.filter(name='care_taker').exists():
+                ob=CareTakerTable.objects.get(LOGIN=user)
+                if ob.status=='Accepted':
+                    return JsonResponse({'status':'ok','lid':user.id})
+                elif ob.status=='Rejected':
+                    return JsonResponse({'status':'reject'})
+                elif ob.status=='pending':
+                    return JsonResponse({'status':'pending'})
+            else:
+                return JsonResponse({'status':'fail'})
+        else:
+            return JsonResponse({'status': 'fail'})
+
+    return render(request,'login_page.html')
+
+def CareTakerRegistration(request):
+    name=request.POST['name']
+    email=request.POST['email']
+    phone=request.POST['phone']
+    place=request.POST['place']
+    post=request.POST['post']
+    qualification=request.POST['qualification']
+    pin=request.POST['pin']
+    photo=request.FILES['photo']
+    username=request.POST['username']
+    password=request.POST['password']
+
+    ob=CareTakerTable()
+    ob.name=name
+    ob.email=email
+    ob.phone=phone
+    ob.place=place
+    ob.post=post
+    ob.qualification=qualification
+    ob.pin=pin
+    ob.photo=photo
+    if User.objects.filter(username=username).exists():
+        return JsonResponse({'status':'email'})
+    if User.objects.filter(email=email).exists():
+        return JsonResponse({'status':'email'})
+    user=User.objects.create(username=username,password=make_password(password),email=email)
+    user.save()
+    user.groups.add(Group.objects.get(name='care_taker'))
+    ob.LOGIN=user
+    ob.save()
+    return JsonResponse({'status':'ok'})
+
+def CaretakerViewTutotrial(request):
+    ob=TutorialTable.objects.all()
+    mdata=[]
+    for i in ob:
+        data={
+            'title':i.title,
+            'description':i.description,
+            'video':i.video.url,
+            'date':i.date,
+        }
+        mdata.append(data)
+    return JsonResponse({'status':'ok','data':mdata})
+
+def ViewProfile(request):
+    lid=request.POST['lid']
+    ob=CareTakerTable.objects.get(LOGIN__id=lid)
+    data={
+        'name':ob.name,
+        'email':ob.email,
+        'photo':ob.photo.url,
+        'place':ob.place,
+        'qualification':ob.qualification,
+        'pin':str(ob.pin),
+        'post':ob.post,
+        'phone':str(ob.phone),
+    }
+    return JsonResponse({'status':'ok','data':data})
+
+def UpdateProfile(request):
+    name=request.POST['name']
+    email=request.POST['email']
+    phone=request.POST['phone']
+    place=request.POST['place']
+    post=request.POST['post']
+    qualification=request.POST['qualification']
+    pin=request.POST['pin']
+    lid=request.POST['lid']
+
+    ob=CareTakerTable.objects.get(LOGIN__id=lid)
+    ob.name=name
+    ob.email=email
+    ob.phone=phone
+    ob.place=place
+    ob.post=post
+    ob.qualification=qualification
+    ob.pin=pin
+    if 'photo' in request.FILES:
+        photo = request.FILES['photo']
+        ob.photo = photo
+        ob.save()
+    ob.save()
+    return JsonResponse({'status':'ok'})
+
+def AskDoubt(request):
+    lid=request.POST['lid']
+    doubt=request.POST['doubt']
+    description=request.POST['description']
+    ob=DoubtTable()
+    ob.CARETAKER=CareTakerTable.objects.get(LOGIN__id=lid)
+    ob.doubt=doubt
+    ob.description=description
+    ob.date=datetime.today()
+    ob.save()
+    return JsonResponse({'status':'ok'})
+
+def ViewDoubts(request):
+    lid=request.POST['lid']
+    ob=DoubtTable.objects.filter(CARETAKER__LOGIN__id=lid)
+    mdata=[]
+    for i in ob:
+        data={
+            'doubt':i.doubt,
+            'description':i.description,
+            'date':i.date,
+            'reply':i.reply,
+        }
+        mdata.append(data)
+    return JsonResponse({'status':'ok','data':mdata})
+
+
+def SendComplaint(request):
+    lid=request.POST['lid']
+    complaint=request.POST['complaint']
+    ob=ComplaintTable()
+    ob.CARETAKER=CareTakerTable.objects.get(LOGIN__id=lid)
+    ob.complaint=complaint
+    ob.reply='pending'
+    ob.date=datetime.today()
+    ob.save()
+    return JsonResponse({'status':'ok'})
+
+def ViewComplaints(request):
+    lid=request.POST['lid']
+    ob=ComplaintTable.objects.filter(CARETAKER__LOGIN__id=lid)
+    mdata=[]
+    for i in ob:
+        data={
+            'complaint':i.complaint,
+            'date':i.date,
+            'reply':i.reply,
+        }
+        mdata.append(data)
+    return JsonResponse({'status':'ok','data':mdata})
+
+def SendFeedback(request):
+    lid=request.POST['lid']
+    feedback=request.POST['feedback']
+    rating=request.POST['rating']
+    ob=FeedbackTable()
+    ob.CARETAKER=CareTakerTable.objects.get(LOGIN__id=lid)
+    ob.feedback=feedback
+    ob.rating=rating
+    ob.date=datetime.today()
+    ob.save()
+    return JsonResponse({'status':'ok'})
+
+def ViewUserFeedbacks(request):
+    ob=FeedbackTable.objects.all()
+    mdata=[]
+    for i in ob:
+        data={
+            'feedback':i.feedback,
+            'date':i.date,
+            'rating':str(int(i.rating)),
+            'caretaker':i.CARETAKER.name,
+            'photo':i.CARETAKER.photo.url,
+        }
+        mdata.append(data)
+    return JsonResponse({'status':'ok','data':mdata})
+
+def UserChangePassword(request):
+    lid=request.POST['lid']
+    current_password = request.POST['current_password']
+    new_password = request.POST['new_password']
+    user = User.objects.get(id=lid)
+    f = check_password(current_password, user.password)
+    if f:
+        user = user
+        user.set_password(new_password)
+        user.save()
+        return JsonResponse({'status': 'ok'})
+    else:
+        return JsonResponse({'status': 'fail'})
+
+def ManagePatients(request):
+    lid=request.POST['lid']
+    name=request.POST['name']
+    photo=request.FILES['photo']
+    age=request.POST['age']
+    gender=request.POST['gender']
+    place=request.POST['place']
+    ob=PatientTable()
+    ob.name=name
+    ob.age=age
+    ob.gender=gender
+    ob.place=place
+    ob.photo=photo
+    ob.CARETAKER=CareTakerTable.objects.get(LOGIN__id=lid)
+    ob.save()
+    return JsonResponse({'status':'ok'})
+
+def UpdatePatients(request):
+    pid=request.POST['pid']
+    name = request.POST['name']
+    age = request.POST['age']
+    gender = request.POST['gender']
+    place = request.POST['place']
+    ob = PatientTable.objects.get(id=pid)
+    ob.name = name
+    ob.age = age
+    ob.gender = gender
+    ob.place = place
+    if 'photo' in request.FILES:
+        photo = request.FILES['photo']
+        ob.photo = photo
+        ob.save()
+    ob.save()
+    return JsonResponse({'status': 'ok'})
+
+def ViewPatients(request):
+    lid=request.POST['lid']
+    ob=PatientTable.objects.filter(CARETAKER__LOGIN__id=lid)
+    mdata=[]
+    for i in ob:
+        data={
+            'id':str(i.id),
+            'patient':i.name,
+            'age':str(i.age),
+            'gender':i.gender,
+            'place':i.place,
+            'photo':i.photo.url,
+        }
+        mdata.append(data)
+    return JsonResponse({'status':'ok','data':mdata})
+
+def DeletePatients(request):
+    pid=request.POST['pid']
+    PatientTable.objects.get(id=pid).delete()
+    return JsonResponse({'status':'ok'})
+
+def PatientRequestDetect(request):
+    pid=request.POST.get('pid')
+    req=request.POST['request']
+    ob=PatientRequest()
+    if pid:
+        ob.PATIENT=PatientTable.objects.get(id=pid)
+        ob.request=req
+        ob.date=datetime.today()
+        ob.save()
+        return JsonResponse({'status':'ok'})
+    else:
+        return JsonResponse({'status':'fail', 'message':'No pid provided'})
+
+
+def ViewPatientRequest(request):
+    lid=request.POST['lid']
+    ob=PatientRequest.objects.filter(PATIENT__CARETAKER__LOGIN__id=lid,status='pending')
+    mdata=[]
+    for i in ob:
+        data={
+            'id':i.id,
+            'name':i.PATIENT.name,
+            'photo':i.PATIENT.photo.url,
+            'request_time':i.request_time,
+            'request':i.request,
+            'status':i.status,
+            'date':i.date,
+        }
+        mdata.append(data)
+    return JsonResponse({'status':'ok','data':mdata})
+
+def UpdatePatientRequest(request):
+    rid=request.POST['rid']
+    ob=PatientRequest.objects.get(id=rid)
+    ob.status='Resolved'
+    ob.save()
+    return JsonResponse({'status':'ok'})
+
+from django.db.models import Count
+
+def PatientFrequentRequests(request):
+    pid = request.POST.get('pid')
+
+    if pid:
+        data = (
+            PatientRequest.objects
+            .filter(PATIENT__id=pid)
+            .values('request')
+            .annotate(count=Count('request'))
+            .order_by('-count')[:5]
+        )
+
+        return JsonResponse({
+            'status': 'ok',
+            'data': list(data)
+        })
+    else:
+        return JsonResponse({'status':'fail', 'message':'No pid provided'})
+
+

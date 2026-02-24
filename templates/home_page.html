@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>FaceKey | Command Center</title>
+    <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@300;500;700&family=Outfit:wght@300;400;600&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --accent: #00f2ff;
+            --accent-glow: rgba(0, 242, 255, 0.15);
+            --premium-gold: #c5a059;
+            --bg-deep: #020202;
+            --panel-bg: rgba(15, 15, 15, 0.7);
+            --glass-border: rgba(255, 255, 255, 0.05);
+            --text-main: #e0e0e0;
+            --text-dim: #777;
+        }
+
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            background-color: var(--bg-deep);
+            color: var(--text-main);
+            font-family: 'Outfit', sans-serif;
+            display: flex;
+            min-height: 100vh;
+            overflow-x: hidden;
+        }
+
+        /* --- BACKGROUND GRADIENT --- */
+        body::before {
+            content: ''; position: fixed; width: 300px; height: 300px;
+            background: var(--accent); filter: blur(150px);
+            top: -100px; right: -100px; opacity: 0.1; z-index: -1;
+        }
+
+        /* --- SIDEBAR NAVIGATION --- */
+        aside {
+            width: 280px; background: var(--panel-bg);
+            border-right: 1px solid var(--glass-border);
+            backdrop-filter: blur(25px); position: fixed; height: 100vh;
+            padding: 2.5rem 1.5rem; display: flex; flex-direction: column; z-index: 100;
+        }
+
+        .logo { font-family: 'Space Grotesk'; font-size: 1.4rem; font-weight: 700; letter-spacing: 3px; margin-bottom: 3.5rem; }
+        .logo span { color: var(--accent); }
+
+        .nav-links { list-style: none; flex-grow: 1; }
+        .nav-links li { margin-bottom: 0.8rem; }
+        .nav-links a {
+            text-decoration: none; color: var(--text-dim); font-size: 0.85rem;
+            display: flex; align-items: center; padding: 14px 18px;
+            border-radius: 12px; transition: 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+            letter-spacing: 1px;
+        }
+        .nav-links a:hover, .nav-links a.active {
+            background: rgba(255,255,255,0.03); color: #fff;
+            box-shadow: inset 0 0 15px rgba(255,255,255,0.02);
+            border: 1px solid var(--glass-border);
+        }
+        .nav-links a.active { border-left: 4px solid var(--accent); }
+
+        /* --- MAIN CONTENT --- */
+        main { margin-left: 280px; width: calc(100% - 280px); padding: 3rem 5%; }
+
+        header { display: flex; justify-content: space-between; align-items: flex-end; margin-bottom: 4rem; }
+        header h1 { font-family: 'Space Grotesk'; font-size: 2.5rem; letter-spacing: -1px; }
+
+        .logout-btn {
+            background: transparent; border: 1px solid rgba(255, 75, 43, 0.3);
+            color: #ff4b2b; padding: 12px 24px; border-radius: 10px;
+            cursor: pointer; text-decoration: none; font-size: 0.75rem;
+            font-weight: 600; transition: 0.3s;
+        }
+        .logout-btn:hover { background: #ff4b2b; color: #fff; box-shadow: 0 0 20px rgba(255, 75, 43, 0.2); }
+
+        /* --- PREMIUM STAT CARDS --- */
+        .stats-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2rem; margin-bottom: 5rem; }
+        .stat-box {
+            background: linear-gradient(145deg, rgba(20,20,20,0.8), rgba(5,5,5,0.8));
+            padding: 30px; border-radius: 24px; border: 1px solid var(--glass-border);
+            position: relative; overflow: hidden;
+        }
+        .stat-box::after {
+            content: ''; position: absolute; top: 0; left: 0; width: 100%; height: 2px;
+            background: linear-gradient(90deg, transparent, var(--accent), transparent);
+        }
+        .stat-box small { color: var(--text-dim); font-size: 0.7rem; letter-spacing: 2px; text-transform: uppercase; }
+        .stat-box h2 { font-family: 'Space Grotesk'; font-size: 2.2rem; margin-top: 10px; color: var(--premium-gold); }
+
+        /* --- VIDEO MANAGEMENT --- */
+        .section-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 2rem; }
+        .add-video-btn {
+            background: #fff; color: #000; border: none; padding: 14px 28px;
+            border-radius: 12px; font-weight: 700; cursor: pointer; transition: 0.3s;
+            font-size: 0.85rem; letter-spacing: 1px;
+        }
+        .add-video-btn:hover { background: var(--accent); transform: scale(1.05); }
+
+        .video-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(350px, 1fr)); gap: 2.5rem; }
+        .video-card {
+            background: var(--panel-bg); border-radius: 28px; overflow: hidden;
+            border: 1px solid var(--glass-border); transition: 0.5s;
+        }
+        .video-card:hover { border-color: var(--accent); transform: translateY(-10px); box-shadow: 0 20px 40px rgba(0,0,0,0.4); }
+
+        .preview-pane { height: 200px; background: #000; position: relative; }
+        .preview-pane video { width: 100%; height: 100%; object-fit: cover; opacity: 0.5; transition: 0.5s; }
+        .video-card:hover video { opacity: 1; }
+
+        .card-body { padding: 2rem; }
+        .card-body h4 { font-family: 'Space Grotesk'; font-size: 1.2rem; margin-bottom: 10px; color: #fff; }
+        .card-body p { color: var(--text-dim); font-size: 0.9rem; line-height: 1.5; height: 45px; overflow: hidden; }
+
+        .card-footer {
+            padding: 1.5rem 2rem; background: rgba(0,0,0,0.2);
+            display: flex; justify-content: space-between; align-items: center;
+        }
+        .btn-edit { color: var(--accent); text-decoration: none; font-weight: 600; font-size: 0.8rem; cursor: pointer; }
+        .btn-del { color: #ff4b2b; text-decoration: none; font-size: 0.8rem; font-weight: 600; }
+
+        /* --- PREMIUM MODALS --- */
+        .modal {
+            display: none; position: fixed; z-index: 1000; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0,0,0,0.85); backdrop-filter: blur(15px); align-items: center; justify-content: center;
+        }
+        .modal-content {
+            background: #0a0a0a; padding: 4rem; border-radius: 32px; border: 1px solid var(--glass-border);
+            width: 100%; max-width: 550px; position: relative;
+        }
+        .modal-content h3 { font-family: 'Space Grotesk'; font-size: 2rem; margin-bottom: 30px; }
+
+        label { display: block; font-size: 0.7rem; color: var(--premium-gold); letter-spacing: 2px; margin-bottom: 10px; margin-left: 5px; }
+        input, textarea {
+            width: 100%; padding: 16px; background: rgba(255,255,255,0.03);
+            border: 1px solid #1a1a1a; color: #fff; border-radius: 12px; margin-bottom: 1.5rem;
+            outline: none; transition: 0.3s;
+        }
+        input:focus { border-color: var(--accent); background: rgba(0, 242, 255, 0.02); }
+
+    </style>
+</head>
+<body>
+
+    <aside>
+        <div class="logo">FACE//<span>KEY</span></div>
+        <ul class="nav-links">
+            <li><a href="#" class="active">DASHBOARD</a></li>
+            <li><a href="/myapp/Caretakers/">VERIFY CARETAKERS</a></li>
+            <li><a href="/myapp/AdminViewComplaints/">COMPLAINTS</a></li>
+            <li><a href="/myapp/AdminViewDoubts/">DOUBTS & REPLIES</a></li>
+            <li><a href="/myapp/AdminViewFeedbacks/">FEEDBACK</a></li>
+        </ul>
+        <div style="font-size: 0.6rem; color: #333; margin-top: auto; letter-spacing: 1px;">ENCRYPTED ADMIN SESSION</div>
+    </aside>
+
+    <main>
+        <header>
+            <div>
+                <h1>Command Centre</h1>
+                <p style="color: var(--text-dim); margin-top: 5px;">Operational Control Interface</p>
+            </div>
+            <a href="/myapp/Logout/" class="logout-btn">TERMINATE SESSION</a>
+        </header>
+
+        <section class="stats-grid">
+            <div class="stat-box">
+                <small>Verified Care Takers</small>
+                <h2>{{caretaker}}</h2>
+            </div>
+            <div class="stat-box">
+                <small>Active Doubts</small>
+                <h2>{{doubts}}</h2>
+            </div>
+            <div class="stat-box">
+                <small>Global Feedback</small>
+                <h2>{{average_val}}<span>/5</span></h2>
+            </div>
+        </section>
+
+        <section class="section-header">
+            <h2 style="font-family: 'Space Grotesk';">Tutorial Modules</h2>
+            <button class="add-video-btn" onclick="toggleModal('addModal')">UPLOAD MODULE</button>
+        </section>
+
+        <div class="video-grid">
+            {% for i in data %}
+            <div class="video-card">
+                <div class="preview-pane">
+                    <video muted loop>
+                        <source src="{{ i.video.url }}" type="video/mp4">
+                    </video>
+                </div>
+                <div class="card-body">
+                    <h4>{{ i.title }}</h4>
+                    <p>{{ i.description }}</p>
+                </div>
+                <div class="card-footer">
+                    <a href="/myapp/DeleteTutorialVideo/{{ i.id }}" class="btn-del" onclick="return confirm('Secure Delete?')">REMOVE</a>
+                    <span class="btn-edit" onclick="openEdit('{{ i.id }}', '{{ i.title }}', '{{ i.description }}')">EDIT DETAILS</span>
+                </div>
+            </div>
+            {% endfor %}
+        </div>
+    </main>
+
+    <div class="modal" id="addModal">
+        <div class="modal-content">
+            <h3>New Module</h3>
+            <form action="/myapp/TutorialVideos/" method="post" enctype="multipart/form-data">
+                {% csrf_token %}
+                <label>MODULE TITLE</label>
+                <input type="text" name="title" placeholder="Calibration Steps..." required>
+                <label>SYSTEM DESCRIPTION</label>
+                <textarea name="description" placeholder="Brief technical summary..." rows="4"></textarea>
+                <label>VIDEO SOURCE</label>
+                <input type="file" name="video" accept="video/*" required>
+                <div style="display:flex; gap:15px; margin-top: 10px;">
+                    <button type="submit" class="add-video-btn" style="flex:2">PUBLISH MODULE</button>
+                    <button type="button" class="logout-btn" style="flex:1" onclick="toggleModal('addModal')">CANCEL</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <div class="modal" id="editModal">
+        <div class="modal-content">
+            <h3>Modify Module</h3>
+            <form id="editForm" action="" method="post" enctype="multipart/form-data">
+                {% csrf_token %}
+                <label>UPDATE TITLE</label>
+                <input type="text" name="title" id="editTitle" required>
+                <label>UPDATE DESCRIPTION</label>
+                <textarea name="description" id="editDesc" rows="4"></textarea>
+                <label>REPLACE VIDEO (OPTIONAL)</label>
+                <input type="file" name="video" accept="video/*">
+                <div style="display:flex; gap:15px; margin-top: 10px;">
+                    <button type="submit" class="add-video-btn" style="flex:2">SAVE CHANGES</button>
+                    <button type="button" class="logout-btn" style="flex:1" onclick="toggleModal('editModal')">CANCEL</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <script>
+        function toggleModal(id) {
+            const modal = document.getElementById(id);
+            modal.style.display = modal.style.display === 'flex' ? 'none' : 'flex';
+        }
+
+        function openEdit(id, title, desc) {
+            document.getElementById('editForm').action = "/myapp/UpdateTutorialVideo/" + id +"/";
+            document.getElementById('editTitle').value = title;
+            document.getElementById('editDesc').value = desc;
+            toggleModal('editModal');
+        }
+
+        document.querySelectorAll('video').forEach(vid => {
+            vid.parentElement.addEventListener('mouseenter', () => vid.play());
+            vid.parentElement.addEventListener('mouseleave', () => { vid.pause(); vid.currentTime = 0; });
+        });
+    </script>
+</body>
+</html>

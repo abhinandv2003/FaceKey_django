@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Caretaker Verification | FaceKey</title>
+    <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@300;500;700&family=Outfit:wght@300;400;600&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --accent: #00f2ff;
+            --premium-gold: #c5a059;
+            --bg-deep: #020202;
+            --panel-bg: rgba(15, 15, 15, 0.7);
+            --glass-border: rgba(255, 255, 255, 0.05);
+            --pending: #ffb300;
+            --accepted: #00ff88;
+            --rejected: #ff3333;
+        }
+
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            background-color: var(--bg-deep);
+            color: #e0e0e0;
+            font-family: 'Outfit', sans-serif;
+            display: flex;
+            min-height: 100vh;
+        }
+
+        /* --- SIDEBAR (Reused for Consistency) --- */
+        aside {
+            width: 280px; background: var(--panel-bg);
+            border-right: 1px solid var(--glass-border);
+            backdrop-filter: blur(25px); position: fixed; height: 100vh;
+            padding: 2.5rem 1.5rem; display: flex; flex-direction: column;
+        }
+
+        .logo { font-family: 'Space Grotesk'; font-size: 1.4rem; font-weight: 700; letter-spacing: 3px; margin-bottom: 3.5rem; }
+        .logo span { color: var(--accent); }
+
+        .nav-links { list-style: none; flex-grow: 1; }
+        .nav-links a {
+            text-decoration: none; color: #777; font-size: 0.85rem;
+            display: flex; align-items: center; padding: 14px 18px;
+            border-radius: 12px; transition: 0.3s;
+        }
+        .nav-links a.active { background: rgba(255,255,255,0.03); color: var(--accent); border-left: 4px solid var(--accent); }
+
+        /* --- MAIN CONTENT --- */
+        main { margin-left: 280px; width: calc(100% - 280px); padding: 3rem 5%; }
+
+        header { margin-bottom: 4rem; }
+        header h1 { font-family: 'Space Grotesk'; font-size: 2.5rem; letter-spacing: -1px; }
+        header p { color: #555; font-size: 1rem; }
+
+        /* --- THE GLASS TABLE --- */
+        .table-container {
+            background: var(--panel-bg);
+            border: 1px solid var(--glass-border);
+            border-radius: 30px;
+            overflow: hidden;
+            backdrop-filter: blur(10px);
+            box-shadow: 0 20px 50px rgba(0,0,0,0.5);
+        }
+
+        table { width: 100%; border-collapse: collapse; text-align: left; }
+
+        thead {
+            background: rgba(255, 255, 255, 0.02);
+            border-bottom: 1px solid var(--glass-border);
+        }
+
+        th {
+            padding: 20px 25px;
+            font-family: 'Space Grotesk';
+            font-size: 0.75rem;
+            letter-spacing: 2px;
+            color: var(--premium-gold);
+            text-transform: uppercase;
+        }
+
+        td {
+            padding: 20px 25px;
+            font-size: 0.9rem;
+            border-bottom: 1px solid rgba(255,255,255,0.02);
+            vertical-align: middle;
+        }
+
+        tr:hover { background: rgba(255,255,255,0.01); }
+
+        /* --- DYNAMIC STATUS CHIPS --- */
+        .status-badge {
+            padding: 6px 14px;
+            border-radius: 50px;
+            font-size: 0.7rem;
+            font-weight: 700;
+            letter-spacing: 1px;
+            display: inline-block;
+        }
+
+        .status-pending { background: rgba(255, 179, 0, 0.1); color: var(--pending); border: 1px solid var(--pending); }
+        .status-accepted { background: rgba(0, 255, 136, 0.1); color: var(--accepted); border: 1px solid var(--accepted); }
+        .status-rejected { background: rgba(255, 51, 51, 0.1); color: var(--rejected); border: 1px solid var(--rejected); }
+
+        /* --- ACTION BUTTONS --- */
+        .btn-group { display: flex; gap: 10px; }
+
+        .btn-action {
+            padding: 8px 16px;
+            border-radius: 8px;
+            font-size: 0.75rem;
+            font-weight: 600;
+            text-decoration: none;
+            transition: 0.3s;
+            text-transform: uppercase;
+        }
+
+        .btn-accept {
+            background: transparent; border: 1px solid var(--accepted); color: var(--accepted);
+        }
+        .btn-accept:hover { background: var(--accepted); color: #000; box-shadow: 0 0 15px rgba(0, 255, 136, 0.3); }
+
+        .btn-reject {
+            background: transparent; border: 1px solid var(--rejected); color: var(--rejected);
+        }
+        .btn-reject:hover { background: var(--rejected); color: #fff; box-shadow: 0 0 15px rgba(255, 51, 51, 0.3); }
+
+        .caretaker-img {
+            width: 45px; height: 45px; border-radius: 50%; object-fit: cover;
+            border: 2px solid var(--glass-border);
+        }
+
+    </style>
+</head>
+<body>
+
+    <aside>
+        <div class="logo">FACE//<span>KEY</span></div>
+        <ul class="nav-links">
+            <li><a href="/myapp/AdminHome/">DASHBOARD</a></li>
+            <li><a href="/myapp/Caretakers/" class="active">VERIFY CARETAKERS</a></li>
+            <li><a href="/myapp/AdminViewComplaints/">COMPLAINTS</a></li>
+            <li><a href="/myapp/AdminViewDoubts/">DOUBTS & REPLIES</a></li>
+            <li><a href="/myapp/AdminViewFeedbacks/">FEEDBACK</a></li>
+        </ul>
+    </aside>
+
+    <main>
+        <header>
+            <p style="color: var(--premium-gold); letter-spacing: 3px; font-weight: 600; font-size: 0.7rem;">SECURITY CLEARANCE</p>
+            <h1>Verify Personnel</h1>
+        </header>
+
+        <div class="table-container">
+            <table>
+                <thead>
+                    <tr>
+                        <th>Identity</th>
+                        <th>Personnel Name</th>
+                        <th>Contact info</th>
+                        <th>Place</th>
+                        <th>Current Status</th>
+                        <th>Authorization</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for i in data %}
+                    <tr>
+                        <td>
+                            <img src="{{i.photo.url}}" class="caretaker-img" alt="Profile">
+                        </td>
+                        <td>
+                            <div style="font-weight: 600;">{{ i.name }}</div>
+                            <div style="font-size: 0.7rem; color: #555;">ID: #FK-00{{ i.id }}</div>
+                        </td>
+                        <td>
+                            <div>{{ i.email }}</div>
+                            <div style="color: #555; font-size: 0.8rem;">{{ i.phone }}</div>
+                        </td>
+                        <td>
+
+                            <div>   {{i.place}},</div>
+                            <div style="color: #555; font-size: 0.8rem;">{{i.post}},{{i.pin}}</div>
+
+                        </td>
+                        <td>
+                            {% if i.status == 'pending' %}
+                                <span class="status-badge status-pending">PENDING REV.</span>
+                            {% elif i.status == 'Accepted' %}
+                                <span class="status-badge status-accepted">AUTHORIZED</span>
+                            {% else %}
+                                <span class="status-badge status-rejected">REVOKED</span>
+                            {% endif %}
+                        </td>
+                        <td>
+                            <div class="btn-group">
+                                {% if i.status == 'pending' or i.status == 'Rejected' %}
+                                <a href="/myapp/AcceptCareTaker/{{ i.id }}" class="btn-action btn-accept">Authorize</a>
+                                {% endif %}
+
+                                {% if i.status == 'pending' or i.status == 'Accepted' %}
+                                <a href="/myapp/RejectCareTaker/{{ i.id }}" class="btn-action btn-reject">Decline</a>
+                                {% endif %}
+                            </div>
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </main>
+
+</body>
+</html>

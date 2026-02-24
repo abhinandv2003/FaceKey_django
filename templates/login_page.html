@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>FaceKey | Elite Gesture Interface</title>
+    <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@300;500;700&family=Outfit:wght@300;600&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --accent: #00f2ff;
+            --premium-gold: #c5a059;
+            --bg-deep: #030303;
+            --glass: rgba(255, 255, 255, 0.03);
+            --border: rgba(255, 255, 255, 0.08);
+        }
+
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            background-color: var(--bg-deep);
+            color: #fff;
+            font-family: 'Outfit', sans-serif;
+            overflow-x: hidden;
+            scroll-behavior: smooth;
+        }
+
+        h1, h2, h3 { font-family: 'Space Grotesk', sans-serif; }
+
+        /* --- PRELOADER ANIMATION --- */
+        .reveal { opacity: 0; transform: translateY(30px); transition: all 1s ease-out; }
+        .reveal.active { opacity: 1; transform: translateY(0); }
+
+        /* --- NAVIGATION --- */
+        nav {
+            display: flex; justify-content: space-between; align-items: center;
+            padding: 1.5rem 10%; position: fixed; width: 100%; top: 0;
+            backdrop-filter: blur(30px); z-index: 1000;
+            border-bottom: 1px solid var(--border);
+        }
+        .logo { font-size: 1.5rem; font-weight: 700; letter-spacing: 2px; color: var(--accent); }
+        .admin-trigger {
+            background: linear-gradient(45deg, var(--premium-gold), #f9d976);
+            border: none; padding: 0.8rem 2rem; border-radius: 5px;
+            font-weight: 700; cursor: pointer; transition: 0.3s;
+            clip-path: polygon(10% 0, 100% 0, 90% 100%, 0% 100%);
+        }
+
+        /* --- HERO SECTION --- */
+        .hero {
+            height: 100vh; display: flex; align-items: center; padding: 0 10%;
+            background: radial-gradient(circle at 80% 20%, rgba(0, 242, 255, 0.05), transparent 40%);
+        }
+        .hero-text { flex: 1; }
+        .hero-text h1 { font-size: 5rem; line-height: 1; margin-bottom: 20px; }
+        .hero-text h1 span { color: var(--premium-gold); }
+        .hero-visual { flex: 1; position: relative; display: flex; justify-content: center; }
+
+        .floating-img {
+            width: 80%; border-radius: 20px;
+            box-shadow: 0 0 50px rgba(0,242,255,0.2);
+            animation: float 6s ease-in-out infinite;
+        }
+
+        @keyframes float {
+            0%, 100% { transform: translateY(0); }
+            50% { transform: translateY(-20px); }
+        }
+
+        /* --- BENTO APP FEATURES --- */
+        .section-title { text-align: center; margin-bottom: 60px; }
+        .section-title h2 { font-size: 3rem; }
+        .section-title p { color: var(--accent); letter-spacing: 3px; font-weight: 600; }
+
+        .bento-container {
+            display: grid; grid-template-columns: repeat(4, 1fr);
+            grid-template-rows: auto auto; gap: 20px; padding: 0 10% 100px;
+        }
+
+        .bento-card {
+            background: var(--glass); border: 1px solid var(--border);
+            border-radius: 24px; padding: 30px; position: relative;
+            overflow: hidden; transition: 0.4s;
+        }
+        .bento-card:hover { background: rgba(255,255,255,0.06); transform: scale(1.02); }
+        .bento-card img { width: 100%; border-radius: 12px; margin-top: 20px; opacity: 0.7; }
+
+        .large { grid-column: span 2; grid-row: span 2; }
+        .medium { grid-column: span 2; }
+
+/* --- LUXURY VAULT DESIGN --- */
+.login-gate {
+    min-height: 100vh;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    background: #000;
+    position: relative;
+    overflow: hidden;
+}
+
+.luxury-vault {
+    position: relative;
+    width: 100%;
+    max-width: 500px;
+    padding: 3px; /* Space for the animated gradient border */
+    background: linear-gradient(135deg, var(--premium-gold), transparent, var(--accent));
+    border-radius: 24px;
+    animation: borderRotate 10s linear infinite;
+}
+
+@keyframes borderRotate {
+    0% { filter: hue-rotate(0deg); }
+    100% { filter: hue-rotate(360deg); }
+}
+
+.vault-content {
+    background: #080808;
+    padding: 60px 50px;
+    border-radius: 22px;
+    text-align: center;
+    backdrop-filter: blur(40px);
+}
+
+.security-tag {
+    font-size: 0.65rem;
+    letter-spacing: 4px;
+    color: var(--premium-gold);
+    display: block;
+    margin-bottom: 8px;
+}
+
+.header-zone h2 {
+    font-size: 2.8rem;
+    font-weight: 300;
+    letter-spacing: 12px;
+    margin-bottom: 50px;
+    background: linear-gradient(to bottom, #fff 30%, #444);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+}
+
+/* --- INTERACTIVE INPUTS --- */
+.input-container {
+    position: relative;
+    margin-bottom: 40px;
+}
+
+.prime-input {
+    width: 100%;
+    padding: 12px 0;
+    background: transparent;
+    border: none;
+    color: white;
+    font-size: 1rem;
+    letter-spacing: 2px;
+    outline: none;
+}
+
+.input-container label {
+    position: absolute;
+    top: 12px;
+    left: 0;
+    color: #555;
+    pointer-events: none;
+    transition: 0.4s cubic-bezier(0.16, 1, 0.3, 1);
+    font-size: 0.8rem;
+    letter-spacing: 2px;
+}
+
+/* Floating label logic */
+.prime-input:focus ~ label,
+.prime-input:not(:placeholder-shown) ~ label {
+    top: -20px;
+    font-size: 0.7rem;
+    color: var(--accent);
+}
+
+.input-line {
+    width: 100%;
+    height: 1px;
+    background: #222;
+    margin-top: 5px;
+    position: relative;
+}
+
+.input-line::after {
+    content: '';
+    position: absolute;
+    left: 0;
+    bottom: 0;
+    width: 0;
+    height: 2px;
+    background: var(--accent);
+    transition: 0.6s cubic-bezier(0.16, 1, 0.3, 1);
+    box-shadow: 0 0 10px var(--accent);
+}
+
+.prime-input:focus ~ .input-line::after {
+    width: 100%;
+}
+
+/* --- PREMIUM BUTTON --- */
+.prime-auth-btn {
+    width: 100%;
+    padding: 20px;
+    background: transparent;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    color: #fff;
+    font-weight: 700;
+    letter-spacing: 3px;
+    cursor: pointer;
+    position: relative;
+    overflow: hidden;
+    transition: 0.4s;
+}
+
+.prime-auth-btn:hover {
+    background: #fff;
+    color: #000;
+    border-color: #fff;
+    box-shadow: 0 0 40px rgba(255, 255, 255, 0.2);
+}
+
+.footer-meta {
+    margin-top: 40px;
+}
+
+.footer-meta p {
+    font-size: 0.6rem;
+    color: #333;
+    letter-spacing: 2px;
+}
+
+.loading-bar {
+    width: 100px;
+    height: 1px;
+    background: #111;
+    margin: 10px auto;
+    position: relative;
+    overflow: hidden;
+}
+
+.loading-bar::after {
+    content: '';
+    position: absolute;
+    width: 30px;
+    height: 100%;
+    background: var(--premium-gold);
+    animation: loading 2s infinite linear;
+}
+
+@keyframes loading {
+    0% { left: -30px; }
+    100% { left: 100px; }
+}
+        .video-container {
+            width: 100%; height: 250px; border-radius: 20px;
+            margin-top: 25px; overflow: hidden; position: relative;
+            border: 1px solid var(--border);
+        }
+        .video-container video {
+            width: 100%; height: 100%; object-fit: cover;
+        }
+    </style>
+</head>
+<body>
+
+    <nav>
+        <div class="logo">FACE//KEY</div>
+        <button class="admin-trigger" onclick="unlockAdmin()">ADMIN ACCESS</button>
+    </nav>
+
+    <section class="hero">
+        <div class="hero-text reveal">
+            <h1>Precision <br> <span>Gesture</span> Control.</h1>
+            <p>The ultimate interface for facial-expression typing. An elegant solution for seamless, hands-free communication.</p>
+        </div>
+        <div class="hero-visual reveal">
+            <img src="/static/front.webp" class="floating-img" alt="AI Tech">
+        </div>
+    </section>
+
+    <div class="section-title reveal">
+        <p>CARETAKER ECOSYSTEM</p>
+        <h2>Everything in One App</h2>
+    </div>
+
+    <section class="bento-container reveal">
+        <div class="bento-card large">
+            <h3>Watch Tutorials</h3>
+            <p>Master the art of facial calibration with our 4K cinematic guides.</p>
+            <div class="video-container">
+                <video autoplay muted loop playsinline>
+                    <source src="/static/main.mp4" type="video/mp4">
+                    Your browser does not support the video tag.
+                </video>
+            </div>
+        </div>
+
+        <div class="bento-card medium">
+            <h3>Support & Doubts</h3>
+            <p>Instant concierge support for caretakers and technical troubleshooting.</p>
+        </div>
+
+        <div class="bento-card">
+            <h3>Live Telemetry</h3>
+            <p>Real-time typing heatmaps and accuracy data.</p>
+        </div>
+
+        <div class="bento-card">
+            <h3>Cloud Sync</h3>
+            <p>Profile settings saved across all admin portals.</p>
+        </div>
+    </section>
+
+<section class="login-gate" id="adminPortal">
+    <div class="luxury-vault">
+        <div class="glow-sphere"></div>
+
+        <div class="vault-content">
+            <div class="header-zone">
+                <span class="security-tag">Secure ACCESS</span>
+                <h2>IDENTITY</h2>
+            </div>
+
+            <form class="auth-frame" action="#" method="post">
+                <div class="input-container">
+                    <input type="text" class="prime-input" placeholder=" " name="username" id="user">
+                    <label for="user">ADMIN IDENTIFIER</label>
+                    <div class="input-line"></div>
+                </div>
+
+                <div class="input-container">
+                    <input type="password" class="prime-input" name="password" placeholder=" " id="pass">
+                    <label for="pass">SECURITY KEY</label>
+                    <div class="input-line"></div>
+                </div>
+
+                <button class="prime-auth-btn">
+                    <span>INITIALIZE SESSION</span>
+                    <div class="btn-glitch"></div>
+                </button>
+            </form>
+
+            <div class="footer-meta">
+                <p>ESTABLISHING SECURE TUNNEL...</p>
+                <div class="loading-bar"></div>
+            </div>
+        </div>
+    </div>
+</section>
+    <script>
+        // Scroll Reveal Logic
+        window.addEventListener('scroll', () => {
+            const reveals = document.querySelectorAll('.reveal');
+            reveals.forEach(el => {
+                const windowHeight = window.innerHeight;
+                const revealTop = el.getBoundingClientRect().top;
+                if (revealTop < windowHeight - 100) el.classList.add('active');
+            });
+        });
+
+        // Unlock Portal Logic
+        function unlockAdmin() {
+            const portal = document.getElementById('adminPortal');
+            portal.style.display = 'flex';
+            portal.scrollIntoView({ behavior: 'smooth' });
+        }
+
+        // Trigger first reveal on load
+        window.onload = () => document.querySelector('.hero-text').classList.add('active');
+    </script>
+</body>
+</html>
