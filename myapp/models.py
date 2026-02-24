@@ -54,3 +54,9 @@ class PatientRequest(models.Model):
     status = models.CharField(max_length=200,default='pending')
     date = models.DateField()
 
+class SOSRequest(models.Model):
+    PATIENT = models.ForeignKey(PatientTable,on_delete=models.CASCADE)
+    request_time = models.DateTimeField(auto_now_add=True)
+    status = models.CharField(max_length=200,default='Pending') # Pending, Acknowledged
+    date = models.DateField(auto_now_add=True)
+

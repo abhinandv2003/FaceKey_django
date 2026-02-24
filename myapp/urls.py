@@ -46,6 +46,11 @@ urlpatterns=[
     path('stop_stream/', django_video_stream.stop_stream, name='stop_stream'),
     path('release_now/', django_video_stream.release_now, name='release_now'),  # Optional
 
+    path('TriggerSOS/',views.TriggerSOS),
+    path('CheckSOS/',views.CheckSOS),
+    path('AcknowledgeSOS/',views.AcknowledgeSOS),
+    path('CheckSOSAck/',views.CheckSOSAck),
+
 ]
 
 

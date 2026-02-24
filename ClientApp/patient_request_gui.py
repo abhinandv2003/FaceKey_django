@@ -4,12 +4,16 @@ from tkinter import messagebox
 import requests
 import webbrowser
 import urllib.parse
+import winsound
+import threading
 
 # -----------------------------
 # CONFIG
 # -----------------------------
 SEND_URL = "http://127.0.0.1:8000/myapp/PatientRequestDetect/"
 FREQ_URL = "http://127.0.0.1:8000/myapp/PatientFrequentRequests/"
+SOS_URL = "http://127.0.0.1:8000/myapp/TriggerSOS/"
+CHECK_SOS_ACK_URL = "http://127.0.0.1:8000/myapp/CheckSOSAck/"
 
 if len(sys.argv) > 1:
     try:
@@ -85,6 +89,63 @@ def send_request():
 
     except Exception as e:
         messagebox.showerror("Connection Error", f"Could not connect to server:\n{str(e)}")
+
+# -----------------------------
+# SOS EMERGENCY
+# -----------------------------
+active_sos_id = None
+is_sos_ringing = False
+
+def start_sos_sound():
+    global is_sos_ringing
+    is_sos_ringing = True
+    # Start sound in async loop
+    winsound.PlaySound("SystemHand", winsound.SND_ALIAS | winsound.SND_ASYNC | winsound.SND_LOOP)
+
+def stop_sos_sound():
+    global is_sos_ringing
+    if is_sos_ringing:
+        is_sos_ringing = False
+        winsound.PlaySound(None, winsound.SND_PURGE)
+
+def trigger_sos():
+    global active_sos_id
+    if is_sos_ringing:
+        return # already ringing
+
+    try:
+        res = requests.post(SOS_URL, data={'pid': PATIENT_ID}, timeout=5)
+        data = res.json()
+        if data.get('status') == 'ok':
+            active_sos_id = data.get('sos_id')
+            start_sos_sound()
+            poll_sos_ack()
+            sos_btn.config(bg="#991b1b", text="🚨 SOS TRIGGERED! RINGING... 🚨")
+            messagebox.showinfo("SOS Triggered", "Emergency alert sent to caretaker!")
+        else:
+            messagebox.showerror("Error", "Failed to trigger SOS")
+    except Exception as e:
+        messagebox.showerror("Connection Error", f"Could not connect to server:\n{str(e)}")
+
+def poll_sos_ack():
+    global active_sos_id, is_sos_ringing
+    if not is_sos_ringing or not active_sos_id:
+        return
+        
+    try:
+        res = requests.post(CHECK_SOS_ACK_URL, data={'sos_id': active_sos_id}, timeout=3)
+        data = res.json()
+        if data.get('status') == 'ok' and data.get('sos_status') == 'Acknowledged':
+            stop_sos_sound()
+            active_sos_id = None
+            sos_btn.config(bg=DANGER_COLOR, text="🚨 SOS EMERGENCY 🚨")
+            messagebox.showinfo("SOS Acknowledged", "Caretaker has acknowledged your SOS. Help is on the way!")
+            return # Stop polling
+    except:
+        pass # silently ignore polling errors
+        
+    # Poll again in 2 seconds
+    root.after(2000, poll_sos_ack)
 
 
 # -----------------------------
@@ -256,6 +317,15 @@ tk.Label(header_left, text="Select a suggestion or type your request below",
 # Header right side - Window controls
 header_right = tk.Frame(header, bg=BG_COLOR)
 header_right.pack(side=tk.RIGHT)
+
+
+# SOS BUTTON IN HEADER
+sos_btn = tk.Button(header_right, text="🚨 SOS EMERGENCY 🚨", font=("Arial", 16, "bold"),
+                    bg=DANGER_COLOR, fg="white", relief=tk.FLAT, bd=0,
+                    cursor="hand2", activebackground="#991b1b",
+                    activeforeground="white", command=trigger_sos,
+                    pady=8, padx=20)
+sos_btn.pack(side=tk.LEFT, padx=(0, 20))
 
 
 def minimize_window():

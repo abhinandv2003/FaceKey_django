@@ -435,4 +435,51 @@ def PatientFrequentRequests(request):
     else:
         return JsonResponse({'status':'fail', 'message':'No pid provided'})
 
+def TriggerSOS(request):
+    pid = request.POST.get('pid')
+    if pid:
+        ob = SOSRequest()
+        ob.PATIENT = PatientTable.objects.get(id=pid)
+        ob.status = 'Pending'
+        ob.save()
+        return JsonResponse({'status':'ok', 'sos_id': ob.id})
+    return JsonResponse({'status':'fail', 'message':'No pid provided'})
+
+def CheckSOS(request):
+    lid = request.POST.get('lid')
+    if not lid:
+        return JsonResponse({'status':'fail', 'message':'No lid provided'})
+        
+    ob = SOSRequest.objects.filter(PATIENT__CARETAKER__LOGIN__id=lid, status='Pending')
+    mdata = []
+    for i in ob:
+        data = {
+            'id': i.id,
+            'name': i.PATIENT.name,
+            'photo': i.PATIENT.photo.url if i.PATIENT.photo else '',
+            'request_time': i.request_time,
+            'status': i.status,
+            'date': i.date,
+        }
+        mdata.append(data)
+    return JsonResponse({'status':'ok', 'data': mdata})
+
+def AcknowledgeSOS(request):
+    sos_id = request.POST.get('sos_id')
+    try:
+        ob = SOSRequest.objects.get(id=sos_id)
+        ob.status = 'Acknowledged'
+        ob.save()
+        return JsonResponse({'status':'ok'})
+    except:
+        return JsonResponse({'status':'fail'})
+
+def CheckSOSAck(request):
+    sos_id = request.POST.get('sos_id')
+    try:
+        ob = SOSRequest.objects.get(id=sos_id)
+        return JsonResponse({'status':'ok', 'sos_status': ob.status})
+    except:
+        return JsonResponse({'status':'fail'})
+
 
