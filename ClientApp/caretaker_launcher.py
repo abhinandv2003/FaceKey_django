@@ -1,8 +1,11 @@
 import tkinter as tk
-from tkinter import messagebox, ttk
+import customtkinter as ctk
+from tkinter import messagebox
 import requests
 import subprocess
 import os
+from io import BytesIO
+from PIL import Image
 
 # -----------------------------
 # CONFIG
@@ -12,7 +15,13 @@ LOGIN_URL = f"{BASE_URL}/FlutterLogin/"
 PATIENTS_URL = f"{BASE_URL}/ViewPatients/"
 PROFILE_URL = f"{BASE_URL}/ViewProfile/"
 
-# Color scheme to match the existing apps
+# Root Django media URL to attach relative paths to 
+DJANGO_SERVER_URL = "http://127.0.0.1:8000"
+
+ctk.set_appearance_mode("dark")
+ctk.set_default_color_theme("blue")
+
+# Keeping legacy explicit colors for targeted adjustments
 BG_COLOR = "#0f172a"
 CARD_BG = "#1e293b"
 ACCENT_COLOR = "#3b82f6"
@@ -26,24 +35,44 @@ class Session:
     def __init__(self):
         self.lid = None
         self.caretaker_name = "Caretaker"
+        self.photo_url = None
         self.patients = []
 
 session = Session()
 
-class CaretakerLauncherApp(tk.Tk):
+def load_image_from_url(url_path, size=(100, 100)):
+    """Fetch an image from Django securely and return a CTkImage."""
+    if not url_path:
+        return None
+        
+    if not url_path.startswith('http'):
+        url_path = f"{DJANGO_SERVER_URL}{url_path}"
+
+    try:
+        response = requests.get(url_path, timeout=5)
+        response.raise_for_status()
+        img_data = BytesIO(response.content)
+        pil_image = Image.open(img_data)
+        
+        # Convert to CTkImage natively supporting high-DPI
+        return ctk.CTkImage(light_image=pil_image, dark_image=pil_image, size=size)
+    except Exception as e:
+        print(f"Failed to load image from {url_path}: {e}")
+        return None
+
+
+class CaretakerLauncherApp(ctk.CTk):
     def __init__(self):
         super().__init__()
         self.title("Caretaker Hub")
-        self.geometry("800x600")
-        self.configure(bg=BG_COLOR)
         
         # Center window
-        self.update_idletasks()
-        width = self.winfo_width()
-        height = self.winfo_height()
-        x = (self.winfo_screenwidth() // 2) - (width // 2)
-        y = (self.winfo_screenheight() // 2) - (height // 2)
-        self.geometry('{}x{}+{}+{}'.format(width, height, x, y))
+        width = 900
+        height = 650
+        x = int((self.winfo_screenwidth() // 2) - (width // 2))
+        y = int((self.winfo_screenheight() // 2) - (height // 2))
+        self.geometry(f'{width}x{height}+{x}+{y}')
+        self.minsize(800, 600)
 
         self.current_frame = None
         self.show_login_screen()
@@ -64,32 +93,35 @@ class CaretakerLauncherApp(tk.Tk):
         self.switch_frame(DashboardScreen, patient)
 
 
-class LoginScreen(tk.Frame):
+class LoginScreen(ctk.CTkFrame):
     def __init__(self, master):
-        super().__init__(master, bg=BG_COLOR)
+        super().__init__(master, fg_color="transparent")
         self.master = master
 
-        self.container = tk.Frame(self, bg=CARD_BG, padx=40, pady=40)
+        self.container = ctk.CTkFrame(self, fg_color=CARD_BG, corner_radius=15)
         self.container.place(relx=0.5, rely=0.5, anchor=tk.CENTER)
+        
+        # Inner padding frame
+        inner = ctk.CTkFrame(self.container, fg_color="transparent")
+        inner.pack(padx=40, pady=40)
 
-        tk.Label(self.container, text="🧑‍⚕️ Caretaker Login", font=("Arial", 24, "bold"), 
-                 bg=CARD_BG, fg=TEXT_COLOR).pack(pady=(0, 30))
+        ctk.CTkLabel(inner, text="🧑‍⚕️ Caretaker Login", font=ctk.CTkFont(size=24, weight="bold"), 
+                     text_color=TEXT_COLOR).pack(pady=(0, 30))
 
-        tk.Label(self.container, text="Username", font=("Arial", 12), 
-                 bg=CARD_BG, fg=SECONDARY_TEXT).pack(anchor="w")
-        self.username_entry = tk.Entry(self.container, font=("Arial", 14), 
-                                       bg=BG_COLOR, fg=TEXT_COLOR, insertbackground=TEXT_COLOR)
+        ctk.CTkLabel(inner, text="Username", font=ctk.CTkFont(size=12), 
+                     text_color=SECONDARY_TEXT).pack(anchor="w")
+        self.username_entry = ctk.CTkEntry(inner, font=ctk.CTkFont(size=14), 
+                                           height=40, corner_radius=8, width=300)
         self.username_entry.pack(fill=tk.X, pady=(5, 15))
 
-        tk.Label(self.container, text="Password", font=("Arial", 12), 
-                 bg=CARD_BG, fg=SECONDARY_TEXT).pack(anchor="w")
-        self.password_entry = tk.Entry(self.container, font=("Arial", 14), show="*", 
-                                       bg=BG_COLOR, fg=TEXT_COLOR, insertbackground=TEXT_COLOR)
+        ctk.CTkLabel(inner, text="Password", font=ctk.CTkFont(size=12), 
+                     text_color=SECONDARY_TEXT).pack(anchor="w")
+        self.password_entry = ctk.CTkEntry(inner, font=ctk.CTkFont(size=14), show="*", 
+                                           height=40, corner_radius=8, width=300)
         self.password_entry.pack(fill=tk.X, pady=(5, 30))
 
-        login_btn = tk.Button(self.container, text="Login", font=("Arial", 14, "bold"),
-                              bg=ACCENT_COLOR, fg="white", activebackground=ACCENT_HOVER,
-                              activeforeground="white", relief=tk.FLAT, command=self.do_login)
+        login_btn = ctk.CTkButton(inner, text="Login", font=ctk.CTkFont(size=16, weight="bold"),
+                                  height=45, corner_radius=8, command=self.do_login)
         login_btn.pack(fill=tk.X)
 
         self.password_entry.bind('<Return>', lambda e: self.do_login())
@@ -128,53 +160,53 @@ class LoginScreen(tk.Frame):
             res = requests.post(PROFILE_URL, data={'lid': session.lid}, timeout=5)
             data = res.json()
             if data.get('status') == 'ok':
-                session.caretaker_name = data.get('data', {}).get('name', 'Caretaker')
+                profile_data = data.get('data', {})
+                session.caretaker_name = profile_data.get('name', 'Caretaker')
+                session.photo_url = profile_data.get('photo')
         except:
-            pass # ignore if failing to fetch profile name
+            pass 
 
 
-class PatientSelectionScreen(tk.Frame):
+class PatientSelectionScreen(ctk.CTkFrame):
     def __init__(self, master):
-        super().__init__(master, bg=BG_COLOR)
+        super().__init__(master, fg_color="transparent")
         self.master = master
         
-        top_bar = tk.Frame(self, bg=CARD_BG, pady=15, padx=20)
+        top_bar = ctk.CTkFrame(self, fg_color=CARD_BG, corner_radius=0, height=80)
         top_bar.pack(fill=tk.X)
         
-        tk.Label(top_bar, text=f"Welcome, {session.caretaker_name}", font=("Arial", 16, "bold"), 
-                 bg=CARD_BG, fg=TEXT_COLOR).pack(side=tk.LEFT)
-                 
-        logout_btn = tk.Button(top_bar, text="Logout", bg=DANGER_COLOR, fg="white", 
-                               relief=tk.FLAT, command=self.logout)
-        logout_btn.pack(side=tk.RIGHT)
-
-        content = tk.Frame(self, bg=BG_COLOR, padx=40, pady=20)
-        content.pack(fill=tk.BOTH, expand=True)
+        # Caretaker Profile in Header
+        welcome_frame = ctk.CTkFrame(top_bar, fg_color="transparent")
+        welcome_frame.pack(side=tk.LEFT, padx=20, pady=15)
         
-        tk.Label(content, text="Select a Patient", font=("Arial", 20, "bold"), 
-                 bg=BG_COLOR, fg=TEXT_COLOR).pack(pady=(0, 20))
+        if session.photo_url:
+            ctk_img = load_image_from_url(session.photo_url, size=(45, 45))
+            if ctk_img:
+                ctk.CTkLabel(welcome_frame, image=ctk_img, text="").pack(side=tk.LEFT, padx=(0, 15))
+                
+        ctk.CTkLabel(welcome_frame, text=f"Welcome, {session.caretaker_name}", font=ctk.CTkFont(size=18, weight="bold"), 
+                     text_color=TEXT_COLOR).pack(side=tk.LEFT)
+                 
+        logout_btn = ctk.CTkButton(top_bar, text="Logout", fg_color=DANGER_COLOR, hover_color="#dc2626", 
+                                   width=100, corner_radius=8, command=self.logout)
+        logout_btn.pack(side=tk.RIGHT, padx=20, pady=15)
 
-        # Canvas & Scrollbar for patients list
-        self.canvas = tk.Canvas(content, bg=BG_COLOR, highlightthickness=0)
-        scrollbar = tk.Scrollbar(content, orient="vertical", command=self.canvas.yview)
-        self.scrollable_frame = tk.Frame(self.canvas, bg=BG_COLOR)
+        content = ctk.CTkFrame(self, fg_color="transparent")
+        content.pack(fill=tk.BOTH, expand=True, padx=40, pady=20)
+        
+        ctk.CTkLabel(content, text="Select a Patient", font=ctk.CTkFont(size=24, weight="bold"), 
+                     text_color=TEXT_COLOR).pack(pady=(0, 20), anchor="w")
 
-        self.scrollable_frame.bind(
-            "<Configure>",
-            lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all"))
-        )
-
-        self.canvas.create_window((0, 0), window=self.scrollable_frame, anchor="nw")
-        self.canvas.configure(yscrollcommand=scrollbar.set)
-
-        self.canvas.pack(side="left", fill="both", expand=True)
-        scrollbar.pack(side="right", fill="y")
+        # Scrollable patients list
+        self.scrollable_frame = ctk.CTkScrollableFrame(content, fg_color="transparent")
+        self.scrollable_frame.pack(fill=tk.BOTH, expand=True)
 
         self.load_patients()
 
     def logout(self):
         session.lid = None
         session.patients = []
+        session.photo_url = None
         self.master.show_login_screen()
 
     def load_patients(self):
@@ -187,8 +219,8 @@ class PatientSelectionScreen(tk.Frame):
             if data.get('status') == 'ok':
                 patients = data.get('data', [])
                 if not patients:
-                    tk.Label(self.scrollable_frame, text="No patients linked to you.", 
-                             bg=BG_COLOR, fg=SECONDARY_TEXT, font=("Arial", 14)).pack(pady=20)
+                    ctk.CTkLabel(self.scrollable_frame, text="No patients linked to you.", 
+                             text_color=SECONDARY_TEXT, font=ctk.CTkFont(size=16)).pack(pady=40)
                     return
                 
                 for patient in patients:
@@ -199,53 +231,96 @@ class PatientSelectionScreen(tk.Frame):
             messagebox.showerror("Error", f"Failed to fetch patients: {e}")
 
     def create_patient_card(self, patient):
-        card = tk.Frame(self.scrollable_frame, bg=CARD_BG, relief=tk.FLAT, bd=0, pady=10, padx=15, cursor="hand2")
-        card.pack(fill=tk.X, pady=5, padx=10)
+        card = ctk.CTkFrame(
+            self.scrollable_frame, 
+            fg_color=CARD_BG, 
+            corner_radius=15,
+            cursor="hand2"
+        )
+        card.pack(fill=tk.X, pady=8, padx=5)
         
-        info = f"ID: {patient['id']} | Age: {patient['age']} | {patient['gender']}"
-        tk.Label(card, text=patient['patient'], font=("Arial", 16, "bold"), 
-                 bg=CARD_BG, fg=TEXT_COLOR, anchor="w").pack(fill=tk.X)
-        tk.Label(card, text=info, font=("Arial", 12), 
-                 bg=CARD_BG, fg=SECONDARY_TEXT, anchor="w").pack(fill=tk.X)
+        inner = ctk.CTkFrame(card, fg_color="transparent", cursor="hand2")
+        inner.pack(fill=tk.BOTH, expand=True, padx=20, pady=20)
+        
+        # Load patient image
+        img_lbl = None
+        if patient.get('photo'):
+            pt_img = load_image_from_url(patient['photo'], size=(80, 80))
+            if pt_img:
+                img_lbl = ctk.CTkLabel(inner, image=pt_img, text="", cursor="hand2")
+                img_lbl.pack(side=tk.LEFT, padx=(0, 20))
+        
+        text_frame = ctk.CTkFrame(inner, fg_color="transparent", cursor="hand2")
+        text_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        
+        name_lbl = ctk.CTkLabel(text_frame, text=patient['patient'], font=ctk.CTkFont(size=20, weight="bold"), 
+                 text_color=TEXT_COLOR, anchor="w", cursor="hand2")
+        name_lbl.pack(fill=tk.X)
                  
-        card.bind("<Button-1>", lambda e: self.master.show_dashboard(patient))
-        for child in card.winfo_children():
-            child.bind("<Button-1>", lambda e: self.master.show_dashboard(patient))
+        info = f"ID: {patient['id']}  •  Age: {patient['age']}  •  {patient['gender']}  •  {patient['place']}"
+        info_lbl = ctk.CTkLabel(text_frame, text=info, font=ctk.CTkFont(size=14), 
+                 text_color=SECONDARY_TEXT, anchor="w", cursor="hand2")
+        info_lbl.pack(fill=tk.X, pady=(5,0))
+                 
+        # Hover bindings to simulate a button
+        def on_enter(e):
+            card.configure(fg_color="#334155")
+        def on_leave(e):
+            card.configure(fg_color=CARD_BG)
+        
+        def on_click(e):
+            self.master.show_dashboard(patient)
+            
+        # Bind the events to the card and all internal widgets
+        widgets = [card, inner, text_frame, name_lbl, info_lbl]
+        if img_lbl:
+            widgets.append(img_lbl)
+            
+        for w in widgets:
+            w.bind("<Enter>", on_enter)
+            w.bind("<Leave>", on_leave)
+            w.bind("<Button-1>", on_click)
 
 
-class DashboardScreen(tk.Frame):
+class DashboardScreen(ctk.CTkFrame):
     def __init__(self, master, patient):
-        super().__init__(master, bg=BG_COLOR)
+        super().__init__(master, fg_color="transparent")
         self.master = master
         self.patient = patient
         
-        top_bar = tk.Frame(self, bg=CARD_BG, pady=15, padx=20)
+        top_bar = ctk.CTkFrame(self, fg_color=CARD_BG, corner_radius=0, height=80)
         top_bar.pack(fill=tk.X)
         
-        back_btn = tk.Button(top_bar, text="← Back to Patients", bg=BG_COLOR, fg=TEXT_COLOR, 
-                             relief=tk.FLAT, command=self.master.show_patient_selection)
+        nav_frame = ctk.CTkFrame(top_bar, fg_color="transparent")
+        nav_frame.pack(side=tk.LEFT, padx=20, pady=15)
+        
+        back_btn = ctk.CTkButton(nav_frame, text="← Back to Patients", fg_color="transparent", 
+                                 text_color=TEXT_COLOR, hover_color="#334155", 
+                                 width=150, corner_radius=8, command=self.master.show_patient_selection)
         back_btn.pack(side=tk.LEFT)
         
-        tk.Label(top_bar, text=f"Patient: {patient['patient']}", font=("Arial", 16, "bold"), 
-                 bg=CARD_BG, fg=TEXT_COLOR).pack(side=tk.RIGHT)
+        patient_frame = ctk.CTkFrame(top_bar, fg_color="transparent")
+        patient_frame.pack(side=tk.RIGHT, padx=20, pady=15)
+        
+        ctk.CTkLabel(patient_frame, text=f"Active Patient: {patient['patient']}", font=ctk.CTkFont(size=16, weight="bold"), 
+                     text_color=TEXT_COLOR).pack(side=tk.RIGHT)
                  
-        content = tk.Frame(self, bg=BG_COLOR, padx=40, pady=40)
-        content.pack(fill=tk.BOTH, expand=True)
+        content = ctk.CTkFrame(self, fg_color="transparent")
+        content.pack(fill=tk.BOTH, expand=True, padx=80, pady=60)
 
-        tk.Label(content, text="Feature Launcher", font=("Arial", 22, "bold"), 
-                 bg=BG_COLOR, fg=TEXT_COLOR).pack(pady=(0, 30))
+        ctk.CTkLabel(content, text="Feature Launcher", font=ctk.CTkFont(size=28, weight="bold"), 
+                     text_color=TEXT_COLOR).pack(pady=(0, 40))
 
-        # Launch Requst GUI
-        btn_req = tk.Button(content, text="🏥 Launch Patient Request GUI", font=("Arial", 16, "bold"),
-                            bg=ACCENT_COLOR, fg="white", activebackground=ACCENT_HOVER, activeforeground="white",
-                            relief=tk.FLAT, pady=15, command=self.launch_request_gui)
-        btn_req.pack(fill=tk.X, pady=10)
+        # Launch Request GUI
+        btn_req = ctk.CTkButton(content, text="🏥  Launch Patient Request GUI", font=ctk.CTkFont(size=18, weight="bold"),
+                            height=60, corner_radius=12, command=self.launch_request_gui)
+        btn_req.pack(fill=tk.X, pady=15)
 
         # Launch Face Mouse
-        btn_face = tk.Button(content, text="🖱️ Launch Assistive Face Mouse", font=("Arial", 16, "bold"),
-                             bg="#8b5cf6", fg="white", activebackground="#7c3aed", activeforeground="white",
-                             relief=tk.FLAT, pady=15, command=self.launch_face_control)
-        btn_face.pack(fill=tk.X, pady=10)
+        btn_face = ctk.CTkButton(content, text="🖱️  Launch Assistive Face Mouse", font=ctk.CTkFont(size=18, weight="bold"),
+                             fg_color="#8b5cf6", hover_color="#7c3aed",
+                             height=60, corner_radius=12, command=self.launch_face_control)
+        btn_face.pack(fill=tk.X, pady=15)
 
     def launch_request_gui(self):
         script_path = os.path.join(os.path.dirname(__file__), "patient_request_gui.py")
