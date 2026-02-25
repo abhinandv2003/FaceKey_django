@@ -283,6 +283,19 @@ import cv2
 import mediapipe as mp
 import pyautogui
 import time
+import requests
+import threading
+import math
+import os
+import json
+import queue
+
+try:
+    from deepface import DeepFace
+    HAS_DEEPFACE = True
+except ImportError:
+    print("⚠️ DeepFace not found. Facial Pain Detection will be disabled.")
+    HAS_DEEPFACE = False
 
 if len(sys.argv) > 1:
     try:
@@ -299,10 +312,93 @@ def safe_move(x, y):
     y = max(10, min(screen_h - 10, y))
     pyautogui.moveTo(x, y, _pause=False)
 
+# ==========================================
+# AI AUTO-SOS Configuration & State
+# ==========================================
+SOS_URL = "http://127.0.0.1:8000/myapp/TriggerSOS/"
+CONFIG_PATH = os.path.join(os.path.dirname(__file__), "ai_sos_config.json")
+SOS_COOLDOWN = 60.0  # Seconds between automated SOS triggers
+last_auto_sos_time = 0
+
+# 1. Fall Detection
+FALL_TIME_THRESHOLD = 20.0  # Seconds of no face detected
+face_absence_start = None
+
+# 2. Respiratory Distress (Choking)
+CHOKING_TIME_THRESHOLD = 3.5 # Seconds mouth is wide open continuously
+CHOKING_MOUTH_THRESHOLD = 0.04  # Slightly wider than normal scroll threshold (0.03)
+mouth_open_start = None
+
+# 3. Seizure Detection
+seizure_history = []  # Store (timestamp, instantaneous distance)
+SEIZURE_DISTANCE_THRESHOLD = 3.0  # Total normalized distance traveled in 3 seconds
+SEIZURE_TIME_WINDOW = 3.0  # Analyze last 3 seconds
+prev_nose_x = None
+prev_nose_y = None
+
+# 4. Pain Detection (DeepFace)
+PAIN_TIME_THRESHOLD = 3.0 # Seconds
+pain_start = None
+emotion_queue = queue.Queue(maxsize=1) # Send 1 frame at a time to thread
+current_emotion = "neutral"
+
+def is_ai_sos_enabled():
+    """Read toggle state from GUI config file."""
+    if not os.path.exists(CONFIG_PATH):
+        return True
+    try:
+        with open(CONFIG_PATH, 'r') as f:
+            data = json.load(f)
+            return data.get("ai_sos_enabled", True)
+    except Exception:
+        return True
+
+def trigger_auto_sos(reason):
+    """Background thread function to hit the Django SOS API."""
+    global last_auto_sos_time
+    now = time.time()
+    if now - last_auto_sos_time < SOS_COOLDOWN:
+        return # Skip if on cooldown
+        
+    print(f"\n🚨🚨 AI AUTO-SOS TRIGGERED: {reason} 🚨🚨")
+    last_auto_sos_time = now
+    
+    def post_req():
+        try:
+            requests.post(SOS_URL, data={'pid': PATIENT_ID, 'reason': reason}, timeout=5)
+            # We trigger the alarm locally too
+            import winsound
+            winsound.PlaySound("SystemAsterisk", winsound.SND_ALIAS | winsound.SND_ASYNC)
+        except Exception as e:
+            print(f"Failed to send Auto-SOS: {e}")
+            
+    threading.Thread(target=post_req, daemon=True).start()
+
+def emotion_worker():
+    """Background thread to process face emotions using DeepFace."""
+    global current_emotion
+    while True:
+        try:
+            frame = emotion_queue.get() 
+            if frame is None:
+                break
+            # analyze emotion without displaying
+            results = DeepFace.analyze(frame, actions=['emotion'], enforce_detection=False, silent=True)
+            if isinstance(results, list) and len(results) > 0:
+                current_emotion = results[0]['dominant_emotion']
+            else:
+                current_emotion = "neutral"
+        except Exception:
+            current_emotion = "neutral"
+
+if HAS_DEEPFACE:
+    threading.Thread(target=emotion_worker, daemon=True).start()
+# ==========================================
+
 
 # Screen size
 screen_w, screen_h = pyautogui.size()
-pyautogui.FAILSAFE = True  # Move mouse to corner to stop
+pyautogui.FAILSAFE = False  # Disable fail-safe as face mouse can naturally hit corners
 
 mp_face_mesh = mp.solutions.face_mesh
 mp_draw = mp.solutions.drawing_utils
@@ -341,6 +437,8 @@ blink_times = []
 last_click_time = 0
 eyes_currently_closed = False
 eye_close_start_time = None
+prev_nose_x = None
+prev_nose_y = None
 
 
 def get_eye_aspect_ratio(eye_landmarks):
@@ -410,7 +508,21 @@ try:
 
         status_text = "No face detected"
         status_color = (0, 0, 255)
+        
+        ai_enabled = is_ai_sos_enabled()
+        now = time.time()
 
+        if not results.multi_face_landmarks:
+            # AI Check 1: Fall Detection (No face for 20 seconds)
+            if ai_enabled:
+                if face_absence_start is None:
+                    face_absence_start = now
+                elif now - face_absence_start > FALL_TIME_THRESHOLD:
+                    trigger_auto_sos("Patient Out of Bed / Possible Fall")
+                    face_absence_start = now # reset to prevent spamming while waiting for cooldown
+        else:
+            face_absence_start = None # Reset fall detection
+            
         if results.multi_face_landmarks:
             face = results.multi_face_landmarks[0]
             lm = face.landmark
@@ -458,9 +570,49 @@ try:
                 mouth_ratio = get_mouth_aspect_ratio([(mouth_top.x, mouth_top.y),
                                                       (mouth_bottom.x, mouth_bottom.y)])
 
-                is_mouth_open = mouth_ratio > MOUTH_OPEN_THRESHOLD
+                # AI Check 3: Seizure Detection (Erratic Movement)
+                if ai_enabled:
+                    if prev_nose_x is not None:
+                        # Calculate distance moved since exactly the last frame
+                        inst_dist = math.hypot(nose.x - prev_nose_x, nose.y - prev_nose_y)
+                        seizure_history.append((now, inst_dist))
+                        
+                    # clean old data
+                    seizure_history[:] = [(t, v) for t, v in seizure_history if now - t <= SEIZURE_TIME_WINDOW]
+                    
+                    # Sum all the movement distances in the last 3 seconds
+                    total_dist = sum(v for t, v in seizure_history)
+                    if total_dist >= SEIZURE_DISTANCE_THRESHOLD:
+                        trigger_auto_sos("Seizure & Erratic Head Movement")
+                        seizure_history.clear()
+                        total_dist = 0
+                        
+                    # Show visual debug bar so the user knows how close they are to triggering it
+                    cv2.putText(frame, f"Seizure Activity: {total_dist:.1f}/{SEIZURE_DISTANCE_THRESHOLD}", (10, 150),
+                                cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 165, 255), 2)
 
-                if is_mouth_open:
+                prev_nose_x = nose.x
+                prev_nose_y = nose.y
+
+                is_mouth_open = mouth_ratio > MOUTH_OPEN_THRESHOLD
+                is_choking_mouth_open = mouth_ratio > CHOKING_MOUTH_THRESHOLD                
+                # AI Check 2: Respiratory Distress
+                if ai_enabled:
+                    # Choking requires a significantly wider mouth open than simple scrolling
+                    if is_choking_mouth_open:
+                        if mouth_open_start is None:
+                            mouth_open_start = now
+                        elif now - mouth_open_start > CHOKING_TIME_THRESHOLD:
+                            trigger_auto_sos("Respiratory Distress / Choking")
+                            mouth_open_start = now # reset
+                            
+                        # Debug text for user when mouth is wide
+                        status_text = f"CHOKING WARNING: {int(now - mouth_open_start)}s"
+                        status_color = (0, 0, 255)
+                    else:
+                        mouth_open_start = None
+
+                if is_mouth_open and not is_choking_mouth_open:
                     status_text = "SCROLL MODE"
                     status_color = (255, 0, 255)
 
@@ -513,8 +665,36 @@ try:
                             cv2.FONT_HERSHEY_SIMPLEX, 0.6,
                             (0, 0, 255) if both_eyes_closed else (0, 255, 0), 2)
 
+        # AI Check 4: DeepFace Pain/Emotion Detection
+        if HAS_DEEPFACE and ai_enabled and results.multi_face_landmarks:
+            # Only put if the thread is ready to process a new frame (queue empty)
+            if emotion_queue.empty():
+                try:
+                    emotion_queue.put_nowait(rgb)
+                except queue.Full:
+                    pass
+            
+            # Show Emotion on screen top right
+            cv2.putText(frame, f"Emotion: {current_emotion.upper()}", (frame.shape[1] - 180, 40),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
+                        
+            # Trigger if bad emotion persists 
+            bad_emotions = ['fear', 'sad', 'angry']
+            if current_emotion in bad_emotions:
+                if pain_start is None:
+                    pain_start = now
+                elif now - pain_start > PAIN_TIME_THRESHOLD:
+                    trigger_auto_sos(f"Facial Distress Detected: {current_emotion.upper()}")
+                    pain_start = now
+            else:
+                pain_start = None
+                
+        # --- UI Overlay ---
         cv2.putText(frame, status_text, (10, 30),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.8, status_color, 2)
+                    
+        cv2.putText(frame, f"AI Auto-SOS: {'ON' if is_ai_sos_enabled() else 'OFF'}", (frame.shape[1] - 180, 20),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0) if is_ai_sos_enabled() else (0, 0, 255), 1)
 
         cv2.putText(frame, "ESC to exit | Blink both eyes 2x fast to click",
                     (10, frame.shape[0] - 10),

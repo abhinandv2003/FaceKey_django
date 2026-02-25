@@ -58,5 +58,6 @@ class SOSRequest(models.Model):
     PATIENT = models.ForeignKey(PatientTable,on_delete=models.CASCADE)
     request_time = models.DateTimeField(auto_now_add=True)
     status = models.CharField(max_length=200,default='Pending') # Pending, Acknowledged
+    reason = models.CharField(max_length=200, default='Patient requested immediate assistance') # AI reason
     date = models.DateField(auto_now_add=True)
 

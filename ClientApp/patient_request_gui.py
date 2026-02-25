@@ -149,6 +149,52 @@ def poll_sos_ack():
 
 
 # -----------------------------
+# AI SOS TOGGLE (CONFIG WRITER)
+# -----------------------------
+import json
+import os
+
+ai_sos_enabled = True
+CONFIG_PATH = os.path.join(os.path.dirname(__file__), "ai_sos_config.json")
+
+def initialize_ai_config():
+    """Ensure the config file exists on startup with default True."""
+    global ai_sos_enabled
+    if not os.path.exists(CONFIG_PATH):
+        try:
+            with open(CONFIG_PATH, 'w') as f:
+                json.dump({"ai_sos_enabled": True}, f)
+        except Exception as e:
+            print("Could not create AI SOS config:", e)
+    else:
+        # Read the existing config
+        try:
+            with open(CONFIG_PATH, 'r') as f:
+                data = json.load(f)
+                ai_sos_enabled = data.get("ai_sos_enabled", True)
+        except Exception:
+            pass
+
+def toggle_ai_sos():
+    """Toggle the background AI SOS monitoring script state via JSON."""
+    global ai_sos_enabled
+    ai_sos_enabled = not ai_sos_enabled
+    
+    # Update UI
+    if ai_sos_enabled:
+        ai_sos_toggle_btn.config(bg=SUCCESS_COLOR, text="🤖 AI Auto-SOS: ON")
+    else:
+        ai_sos_toggle_btn.config(bg=WARNING_COLOR, text="🤖 AI Auto-SOS: OFF")
+        
+    # Write to config file for face_mouse_control.py to read
+    try:
+        with open(CONFIG_PATH, 'w') as f:
+            json.dump({"ai_sos_enabled": ai_sos_enabled}, f)
+    except Exception as e:
+        messagebox.showerror("Error", f"Failed to save AI config: {e}")
+
+
+# -----------------------------
 # FREQUENT REQUESTS (CARD STYLE)
 # -----------------------------
 frequent_requests_data = []
@@ -326,6 +372,15 @@ sos_btn = tk.Button(header_right, text="🚨 SOS EMERGENCY 🚨", font=("Arial",
                     activeforeground="white", command=trigger_sos,
                     pady=8, padx=20)
 sos_btn.pack(side=tk.LEFT, padx=(0, 20))
+
+# AI TOGGLE BUTTON
+ai_sos_toggle_btn = tk.Button(header_right, text="🤖 AI Auto-SOS: ON", font=("Arial", 14, "bold"),
+                    bg=SUCCESS_COLOR, fg="white", relief=tk.FLAT, bd=0,
+                    cursor="hand2", activebackground="#059669",
+                    activeforeground="white", command=toggle_ai_sos,
+                    pady=8, padx=10)
+ai_sos_toggle_btn.pack(side=tk.LEFT, padx=(0, 20))
+
 
 
 def minimize_window():
@@ -529,6 +584,10 @@ exit_btn = tk.Button(root, text="❌ Exit Application", font=("Arial", 12, "bold
 exit_btn.pack(side=tk.BOTTOM, pady=(10, 20))
 
 # Load data and start
+initialize_ai_config()
+if not ai_sos_enabled:
+    ai_sos_toggle_btn.config(bg=WARNING_COLOR, text="🤖 AI Auto-SOS: OFF")
+
 load_frequent_requests()
 search_entry.focus_set()  # Start with search field focused if preferred, or change to entry.focus()
 root.mainloop()

@@ -437,10 +437,12 @@ def PatientFrequentRequests(request):
 
 def TriggerSOS(request):
     pid = request.POST.get('pid')
+    reason = request.POST.get('reason', 'Manual Emergency Button Pressed')
     if pid:
         ob = SOSRequest()
         ob.PATIENT = PatientTable.objects.get(id=pid)
         ob.status = 'Pending'
+        ob.reason = reason
         ob.save()
         return JsonResponse({'status':'ok', 'sos_id': ob.id})
     return JsonResponse({'status':'fail', 'message':'No pid provided'})
@@ -459,6 +461,7 @@ def CheckSOS(request):
             'photo': i.PATIENT.photo.url if i.PATIENT.photo else '',
             'request_time': i.request_time,
             'status': i.status,
+            'reason': i.reason,
             'date': i.date,
         }
         mdata.append(data)

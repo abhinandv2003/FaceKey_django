@@ -2,3 +2,7 @@ opencv-python
 mediapipe==0.10.9
 pyautogui
 requests
+tensorflow==2.15.1
+deepface
+jax<0.4.27
+jaxlib<0.4.27
