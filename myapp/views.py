@@ -1,4 +1,6 @@
 from datetime import datetime
+from channels.layers import get_channel_layer
+from asgiref.sync import async_to_sync
 
 from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.hashers import check_password, make_password
@@ -381,10 +383,26 @@ def PatientRequestDetect(request):
     req=request.POST['request']
     ob=PatientRequest()
     if pid:
-        ob.PATIENT=PatientTable.objects.get(id=pid)
+        patient = PatientTable.objects.get(id=pid)
+        ob.PATIENT=patient
         ob.request=req
         ob.date=datetime.today()
         ob.save()
+        
+        # Trigger WebSocket update for Caretaker
+        try:
+            channel_layer = get_channel_layer()
+            caretaker_id = patient.CARETAKER.LOGIN.id
+            async_to_sync(channel_layer.group_send)(
+                f"caretaker_{caretaker_id}",
+                {
+                    "type": "new_patient_request",
+                    "message": f"New Request from {patient.name}: {req}"
+                }
+            )
+        except Exception as e:
+            print("WebSocket push failed:", e)
+            
         return JsonResponse({'status':'ok'})
     else:
         return JsonResponse({'status':'fail', 'message':'No pid provided'})
