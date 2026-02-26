@@ -326,7 +326,7 @@ face_absence_start = None
 
 # 2. Respiratory Distress (Choking)
 CHOKING_TIME_THRESHOLD = 3.5 # Seconds mouth is wide open continuously
-CHOKING_MOUTH_THRESHOLD = 0.04  # Slightly wider than normal scroll threshold (0.03)
+CHOKING_MOUTH_THRESHOLD = 0.10  # 0.10+ represents a very wide open jaw (gasping)
 mouth_open_start = None
 
 # 3. Seizure Detection
@@ -337,7 +337,7 @@ prev_nose_x = None
 prev_nose_y = None
 
 # 4. Pain Detection (DeepFace)
-PAIN_TIME_THRESHOLD = 3.0 # Seconds
+PAIN_TIME_THRESHOLD = 6.0 # Seconds - Increased to prevent false positives when concentrating
 pain_start = None
 emotion_queue = queue.Queue(maxsize=1) # Send 1 frame at a time to thread
 current_emotion = "neutral"
@@ -415,9 +415,10 @@ cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
 cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
 
 # ========== TUNABLE SETTINGS ==========
-HEAD_DEAD_ZONE = 0.015
-HEAD_SENSITIVITY = 25
-MAX_SPEED = 40
+HEAD_DEAD_ZONE = 0.010      # Tighter deadzone for better micro-adjustments
+BASE_HEAD_SENSITIVITY = 35  # Tighter base precision mapping
+ACCELERATION_FACTOR = 60    # Dynamic speed multiplier over distances
+MAX_SPEED = 70              # Much faster turning caps
 EYE_BLINK_THRESHOLD = 0.018
 DOUBLE_BLINK_TIME_WINDOW = 0.6
 MIN_BLINK_DURATION = 0.05
@@ -425,7 +426,8 @@ MAX_BLINK_DURATION = 0.4
 CLICK_COOLDOWN = 0.8
 MOUTH_OPEN_THRESHOLD = 0.03
 SCROLL_SPEED = 30
-SMOOTHING_FACTOR = 0.3
+SMOOTHING_FACTOR = 0.45     # Quicker smoothing response
+PAUSE_GESTURE_DURATION = 2.0 # Seconds eyes must be closed to toggle pause
 # ======================================
 
 # State variables
@@ -439,6 +441,8 @@ eyes_currently_closed = False
 eye_close_start_time = None
 prev_nose_x = None
 prev_nose_y = None
+is_paused = False
+pause_gesture_start = None
 
 
 def get_eye_aspect_ratio(eye_landmarks):
@@ -556,8 +560,13 @@ try:
                 if abs(dy) < HEAD_DEAD_ZONE:
                     dy = 0
 
-                move_x = dx * HEAD_SENSITIVITY
-                move_y = dy * HEAD_SENSITIVITY
+                # Implement Dynamic Acceleration: 
+                # Small movements (precision) move slowly, but aiming far accelerates the cursor exponentially
+                accel_x = 1.0 + (abs(dx) * ACCELERATION_FACTOR)
+                accel_y = 1.0 + (abs(dy) * ACCELERATION_FACTOR)
+
+                move_x = dx * BASE_HEAD_SENSITIVITY * accel_x
+                move_y = dy * BASE_HEAD_SENSITIVITY * accel_y
 
                 move_x = max(-MAX_SPEED, min(MAX_SPEED, move_x))
                 move_y = max(-MAX_SPEED, min(MAX_SPEED, move_y))
@@ -594,8 +603,10 @@ try:
                 prev_nose_x = nose.x
                 prev_nose_y = nose.y
 
+                # Respiratory & Scroll Checks
                 is_mouth_open = mouth_ratio > MOUTH_OPEN_THRESHOLD
-                is_choking_mouth_open = mouth_ratio > CHOKING_MOUTH_THRESHOLD                
+                is_choking_mouth_open = mouth_ratio > CHOKING_MOUTH_THRESHOLD    
+                            
                 # AI Check 2: Respiratory Distress
                 if ai_enabled:
                     # Choking requires a significantly wider mouth open than simple scrolling
@@ -612,25 +623,31 @@ try:
                     else:
                         mouth_open_start = None
 
-                if is_mouth_open and not is_choking_mouth_open:
-                    status_text = "SCROLL MODE"
-                    status_color = (255, 0, 255)
-
-                    if abs(dy) > HEAD_DEAD_ZONE:
-                        scroll_amount = int(-dy * SCROLL_SPEED)
-                        pyautogui.scroll(scroll_amount)
-
+                if not is_paused:
+                    if is_mouth_open:
+                        if not is_choking_mouth_open:
+                            status_text = "SCROLL MODE"
+                            status_color = (255, 0, 255)
+    
+                        if dy != 0:
+                            # Boosted scroll speed for better OS compatibility
+                            scroll_amount = int(-dy * SCROLL_SPEED * 3)
+                            pyautogui.scroll(scroll_amount)
+    
+                    else: # Standard move
+                        if abs(smooth_x) > 0.1 or abs(smooth_y) > 0.1:
+                            curr_x, curr_y = pyautogui.position()
+                            new_x = curr_x + int(smooth_x)
+                            new_y = curr_y + int(smooth_y)
+                            safe_move(new_x, new_y)
+                            status_text = "Moving cursor"
+                            status_color = (0, 255, 0)
+                        else:
+                            status_text = "Ready"
+                            status_color = (0, 255, 0)
                 else:
-                    if abs(smooth_x) > 0.1 or abs(smooth_y) > 0.1:
-                        curr_x, curr_y = pyautogui.position()
-                        new_x = curr_x + int(smooth_x)
-                        new_y = curr_y + int(smooth_y)
-                        safe_move(new_x, new_y)
-                        status_text = "Moving cursor"
-                        status_color = (0, 255, 0)
-                    else:
-                        status_text = "Ready"
-                        status_color = (0, 255, 0)
+                    status_text = "PAUSED (Close eyes for 2s to resume)"
+                    status_color = (128, 128, 128)
 
                 left_top = lm[159]
                 left_bottom = lm[145]
@@ -642,11 +659,30 @@ try:
                 right_ratio = get_eye_aspect_ratio([(right_top.x, right_top.y),
                                                     (right_bottom.x, right_bottom.y)])
 
-                both_eyes_closed = (left_ratio < EYE_BLINK_THRESHOLD and
-                                    right_ratio < EYE_BLINK_THRESHOLD)
-
+                both_eyes_closed = (left_ratio < EYE_BLINK_THRESHOLD and right_ratio < EYE_BLINK_THRESHOLD)
                 now = time.time()
-                if detect_double_blink(both_eyes_closed, now):
+                
+                # Handle Long-Close to Pause
+                if both_eyes_closed:
+                    if pause_gesture_start is None:
+                        pause_gesture_start = now
+                    elif now - pause_gesture_start > PAUSE_GESTURE_DURATION:
+                        # Toggle pause state
+                        is_paused = not is_paused
+                        print(f"⏸️ Mouse tracking {'PAUSED' if is_paused else 'RESUMED'}")
+                        # Force a long reset to prevent rapid toggling
+                        pause_gesture_start = now + 1.0 
+                        # Play a tiny alert sound using winsound locally
+                        try:
+                            import winsound
+                            winsound.Beep(1000 if not is_paused else 500, 200)
+                        except:
+                            pass
+                else:
+                    pause_gesture_start = None
+                    
+                # Handle Fast Blicks for clicks
+                if not is_paused and detect_double_blink(both_eyes_closed, now):
                     pyautogui.click()
                     status_text = "CLICK!"
                     status_color = (0, 255, 255)
