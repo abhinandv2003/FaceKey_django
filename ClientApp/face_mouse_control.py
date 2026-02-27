@@ -9,6 +9,15 @@ import math
 import os
 import json
 import queue
+import warnings
+import asyncio
+import websockets
+import numpy as np
+from aiortc import RTCPeerConnection, RTCSessionDescription, RTCIceCandidate, VideoStreamTrack
+from av import VideoFrame
+
+os.environ['TF_CPP_MIN_LOG_LEVEL'] = '3'
+warnings.filterwarnings('ignore')
 
 try:
     from deepface import DeepFace
@@ -31,7 +40,9 @@ def safe_move(x, y, screen_w, screen_h):
     y = max(10, min(screen_h - 10, y))
     pyautogui.moveTo(x, y, _pause=False)
 
-SOS_URL = "http://127.0.0.1:8000/myapp/TriggerSOS/"
+SOSERVER_IP = "http://127.0.0.1:8000"
+SOS_URL = f"{SOSERVER_IP}/myapp/TriggerSOS/"
+WS_URL = f"ws://127.0.0.1:8000/ws/node/{PATIENT_ID}/"
 CONFIG_PATH = os.path.join(os.path.dirname(__file__), "ai_sos_config.json")
 
 def is_ai_sos_enabled():
@@ -43,6 +54,32 @@ def is_ai_sos_enabled():
             return data.get("ai_sos_enabled", True)
     except Exception:
         return True
+
+class CustomVideoTrack(VideoStreamTrack):
+    def __init__(self, tracker):
+        super().__init__()
+        self.tracker = tracker
+
+    async def recv(self):
+        pts, time_base = await self.next_timestamp()
+        
+        frame = None
+        # Get latest frame safely from the tracker without locking up the loop
+        with self.tracker.frame_lock:
+            if self.tracker.latest_frame is not None:
+                frame = self.tracker.latest_frame.copy()
+                
+        if frame is None:
+            # If no frame yet, just send a blank black frame
+            frame = np.zeros((480, 640, 3), dtype=np.uint8)
+        else:
+            # Convert OpenCV BGR to RGB
+            frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+
+        video_frame = VideoFrame.from_ndarray(frame, format="rgb24")
+        video_frame.pts = pts
+        video_frame.time_base = time_base
+        return video_frame
 
 class FaceMouseTracker:
     def __init__(self):
@@ -95,6 +132,86 @@ class FaceMouseTracker:
         self.camera_thread = threading.Thread(target=self.camera_loop, daemon=True)
         self.ai_thread = threading.Thread(target=self.ai_loop, daemon=True)
         self.mouse_thread = threading.Thread(target=self.mouse_loop, daemon=True)
+        
+        # WebRTC Asyncio Loop Thread
+        self.webrtc_thread = threading.Thread(target=self.start_webrtc_loop, daemon=True)
+
+    def start_webrtc_loop(self):
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        loop.run_until_complete(self.webrtc_signaling_loop())
+        
+    async def webrtc_signaling_loop(self):
+        self.pc = None
+        while self.running:
+            try:
+                async with websockets.connect(WS_URL) as websocket:
+                    print(f"📡 WebRTC Node Connected: {WS_URL}")
+                    async for message in websocket:
+                        data = json.loads(message)
+                        source_caretaker = data.get('source_caretaker')
+                        payload = data.get('payload', {})
+                        type = payload.get('type')
+                        
+                        if type == 'offer':
+                            if self.pc:
+                                await self.pc.close()
+                                
+                            self.pc = RTCPeerConnection()
+                            video_track = CustomVideoTrack(self)
+                            self.pc.addTrack(video_track)
+                            
+                            # Add ICE Candidate Trickle handler
+                            @self.pc.on("icecandidate")
+                            async def on_icecandidate(candidate):
+                                if candidate:
+                                    response = {
+                                        "type": "webrtc_signal",
+                                        "target_caretaker_channel": source_caretaker,
+                                        "payload": {
+                                            "type": "candidate",
+                                            "sdpMid": candidate.sdpMid,
+                                            "sdpMLineIndex": candidate.sdpMLineIndex,
+                                            "candidate": candidate.candidate
+                                        }
+                                    }
+                                    await websocket.send(json.dumps(response))
+                                    
+                            offer = RTCSessionDescription(sdp=payload['sdp'], type=payload['type'])
+                            await self.pc.setRemoteDescription(offer)
+                            
+                            answer = await self.pc.createAnswer()
+                            await self.pc.setLocalDescription(answer)
+                            
+                            response = {
+                                "type": "webrtc_signal",
+                                "target_caretaker_channel": source_caretaker,
+                                "payload": {
+                                    "type": "answer",
+                                    "sdp": self.pc.localDescription.sdp
+                                }
+                            }
+                            await websocket.send(json.dumps(response))
+                            print("🎥 Sent WebRTC Answer. Streaming Started.")
+                            
+                        elif type == 'candidate':
+                            if self.pc:
+                                candidate = RTCIceCandidate(
+                                    candidate=payload['candidate'],
+                                    sdpMid=payload['sdpMid'],
+                                    sdpMLineIndex=payload['sdpMLineIndex']
+                                )
+                                await self.pc.addIceCandidate(candidate)
+                                
+                        elif type == 'stop':
+                            if self.pc:
+                                await self.pc.close()
+                                self.pc = None
+                                print("🛑 WebRTC Stream Stopped by Caretaker.")
+                                
+            except Exception as e:
+                print(f"⚠️ WebRTC Signaling Error: {e}")
+                await asyncio.sleep(3) # Reconnect delay
 
     def trigger_auto_sos(self, reason):
         now = time.time()
@@ -458,6 +575,7 @@ class FaceMouseTracker:
         self.camera_thread.start()
         self.ai_thread.start()
         self.mouse_thread.start()
+        self.webrtc_thread.start()
         
         print("\n⏳ Calibrating... Keep your head straight!\n")
         

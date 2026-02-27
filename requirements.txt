@@ -3,3 +3,5 @@ mysqlclient
 Pillow
 channels
 daphne
+aiortc
+websockets

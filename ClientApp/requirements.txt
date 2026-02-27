@@ -7,3 +7,5 @@ deepface
 jax<0.4.27
 jaxlib<0.4.27
 customtkinter>=5.2.2
+aiortc
+websockets
