@@ -3,6 +3,7 @@ import customtkinter as ctk
 from tkinter import messagebox
 import requests
 import subprocess
+import threading
 import os
 from io import BytesIO
 from PIL import Image
@@ -287,6 +288,7 @@ class DashboardScreen(ctk.CTkFrame):
         super().__init__(master, fg_color="transparent")
         self.master = master
         self.patient = patient
+        self._launching = False  # Prevent double-launch
         
         top_bar = ctk.CTkFrame(self, fg_color=CARD_BG, corner_radius=0, height=80)
         top_bar.pack(fill=tk.X)
@@ -311,24 +313,89 @@ class DashboardScreen(ctk.CTkFrame):
         ctk.CTkLabel(content, text="Feature Launcher", font=ctk.CTkFont(size=28, weight="bold"), 
                      text_color=TEXT_COLOR).pack(pady=(0, 40))
 
+        # Status label (shown when launching)
+        self.status_label = ctk.CTkLabel(
+            content, text="", 
+            font=ctk.CTkFont(size=14), 
+            text_color="#94a3b8"
+        )
+        self.status_label.pack(pady=(0, 10))
+
+        # Progress bar (hidden until launch)
+        self.progress_bar = ctk.CTkProgressBar(content, width=400, height=6, corner_radius=3)
+        self.progress_bar.set(0)
+        self.progress_bar.pack(pady=(0, 20))
+        self.progress_bar.pack_forget()  # Hide initially
+
         # Launch Request GUI
-        btn_req = ctk.CTkButton(content, text="🏥  Launch Patient Request GUI", font=ctk.CTkFont(size=18, weight="bold"),
-                            height=60, corner_radius=12, command=self.launch_request_gui)
-        btn_req.pack(fill=tk.X, pady=15)
+        self.btn_req = ctk.CTkButton(
+            content, text="🏥  Launch Patient Request GUI", 
+            font=ctk.CTkFont(size=18, weight="bold"),
+            height=60, corner_radius=12, 
+            command=self.launch_request_gui
+        )
+        self.btn_req.pack(fill=tk.X, pady=15)
 
         # Launch Face Mouse
-        btn_face = ctk.CTkButton(content, text="🖱️  Launch Assistive Face Mouse", font=ctk.CTkFont(size=18, weight="bold"),
-                             fg_color="#8b5cf6", hover_color="#7c3aed",
-                             height=60, corner_radius=12, command=self.launch_face_control)
-        btn_face.pack(fill=tk.X, pady=15)
+        self.btn_face = ctk.CTkButton(
+            content, text="🖱️  Launch Assistive Face Mouse", 
+            font=ctk.CTkFont(size=18, weight="bold"),
+            fg_color="#8b5cf6", hover_color="#7c3aed",
+            height=60, corner_radius=12, 
+            command=self.launch_face_control
+        )
+        self.btn_face.pack(fill=tk.X, pady=15)
+
+    def _show_loading(self, message):
+        """Show loading status with animated progress bar."""
+        self._launching = True
+        self.btn_req.configure(state="disabled", fg_color="#334155")
+        self.btn_face.configure(state="disabled", fg_color="#334155")
+        self.status_label.configure(text=f"⏳  {message}")
+        self.progress_bar.pack(pady=(0, 10))
+        self.progress_bar.configure(mode="indeterminate")
+        self.progress_bar.start()
+
+    def _hide_loading(self):
+        """Restore buttons after launch."""
+        self._launching = False
+        self.progress_bar.stop()
+        self.progress_bar.pack_forget()
+        self.status_label.configure(text="✅  Application launched successfully!")
+        # Re-enable buttons after 3 seconds
+        self.after(3000, lambda: [
+            self.btn_req.configure(state="normal", fg_color=["#3a7ebf", "#1f538d"]),
+            self.btn_face.configure(state="normal", fg_color="#8b5cf6"),
+            self.status_label.configure(text="")
+        ])
 
     def launch_request_gui(self):
+        if self._launching:
+            return
+        self._show_loading("Launching Patient Request GUI...")
         script_path = os.path.join(os.path.dirname(__file__), "patient_request_gui.py")
-        subprocess.Popen(["python", script_path, str(self.patient['id'])])
+        
+        def _do_launch():
+            import time
+            time.sleep(0.5)  # Small delay so UI updates first
+            subprocess.Popen(["python", script_path, str(self.patient['id'])])
+            self.after(0, self._hide_loading)
+            
+        threading.Thread(target=_do_launch, daemon=True).start()
         
     def launch_face_control(self):
+        if self._launching:
+            return
+        self._show_loading("Loading AI Face Mouse Control (this may take a few seconds)...")
         script_path = os.path.join(os.path.dirname(__file__), "face_mouse_control.py")
-        subprocess.Popen(["python", script_path, str(self.patient['id'])])
+        
+        def _do_launch():
+            import time
+            time.sleep(0.5)  # Small delay so UI updates first
+            subprocess.Popen(["python", script_path, str(self.patient['id'])])
+            self.after(0, self._hide_loading)
+            
+        threading.Thread(target=_do_launch, daemon=True).start()
 
 
 if __name__ == "__main__":

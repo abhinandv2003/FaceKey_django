@@ -1,13 +1,17 @@
-from datetime import datetime
+from datetime import datetime, timedelta
+
 from channels.layers import get_channel_layer
 from asgiref.sync import async_to_sync
 
 from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.hashers import check_password, make_password
 from django.contrib.auth.models import User, Group
-from django.db.models import Avg
+from django.db.models import Avg, Q
 from django.http import JsonResponse
 from django.shortcuts import render, redirect
+from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.http import require_POST
+from django.utils import timezone
 
 from myapp.models import *
 
@@ -120,32 +124,30 @@ def AdminViewFeedbacks(request):
     return render(request, 'view_feedbacks.html', {'data': ob,'average': formatted_average})
 
 
-
-
-
 ########################################
+@csrf_exempt
+@require_POST
 def FlutterLogin(request):
-    if request.method == 'POST':
-        username = request.POST['username']
-        password = request.POST['password']
-        user=authenticate(request, username=username, password=password)
-        print(user)
-        if user is not None:
-            if user.groups.filter(name='care_taker').exists():
-                ob=CareTakerTable.objects.get(LOGIN=user)
-                if ob.status=='Accepted':
-                    return JsonResponse({'status':'ok','lid':user.id})
-                elif ob.status=='Rejected':
-                    return JsonResponse({'status':'reject'})
-                elif ob.status=='pending':
-                    return JsonResponse({'status':'pending'})
-            else:
-                return JsonResponse({'status':'fail'})
+    username = request.POST['username']
+    password = request.POST['password']
+    user=authenticate(request, username=username, password=password)
+    print(user)
+    if user is not None:
+        if user.groups.filter(name='care_taker').exists():
+            ob=CareTakerTable.objects.get(LOGIN=user)
+            if ob.status=='Accepted':
+                return JsonResponse({'status':'ok','lid':user.id})
+            elif ob.status=='Rejected':
+                return JsonResponse({'status':'reject'})
+            elif ob.status=='pending':
+                return JsonResponse({'status':'pending'})
         else:
-            return JsonResponse({'status': 'fail'})
+            return JsonResponse({'status':'fail'})
+    else:
+        return JsonResponse({'status': 'fail'})
 
-    return render(request,'login_page.html')
-
+@csrf_exempt
+@require_POST
 def CareTakerRegistration(request):
     name=request.POST['name']
     email=request.POST['email']
@@ -178,6 +180,7 @@ def CareTakerRegistration(request):
     ob.save()
     return JsonResponse({'status':'ok'})
 
+@csrf_exempt
 def CaretakerViewTutotrial(request):
     ob=TutorialTable.objects.all()
     mdata=[]
@@ -191,6 +194,8 @@ def CaretakerViewTutotrial(request):
         mdata.append(data)
     return JsonResponse({'status':'ok','data':mdata})
 
+@csrf_exempt
+@require_POST
 def ViewProfile(request):
     lid=request.POST['lid']
     ob=CareTakerTable.objects.get(LOGIN__id=lid)
@@ -206,6 +211,8 @@ def ViewProfile(request):
     }
     return JsonResponse({'status':'ok','data':data})
 
+@csrf_exempt
+@require_POST
 def UpdateProfile(request):
     name=request.POST['name']
     email=request.POST['email']
@@ -231,6 +238,8 @@ def UpdateProfile(request):
     ob.save()
     return JsonResponse({'status':'ok'})
 
+@csrf_exempt
+@require_POST
 def AskDoubt(request):
     lid=request.POST['lid']
     doubt=request.POST['doubt']
@@ -243,6 +252,8 @@ def AskDoubt(request):
     ob.save()
     return JsonResponse({'status':'ok'})
 
+@csrf_exempt
+@require_POST
 def ViewDoubts(request):
     lid=request.POST['lid']
     ob=DoubtTable.objects.filter(CARETAKER__LOGIN__id=lid)
@@ -258,6 +269,8 @@ def ViewDoubts(request):
     return JsonResponse({'status':'ok','data':mdata})
 
 
+@csrf_exempt
+@require_POST
 def SendComplaint(request):
     lid=request.POST['lid']
     complaint=request.POST['complaint']
@@ -269,6 +282,8 @@ def SendComplaint(request):
     ob.save()
     return JsonResponse({'status':'ok'})
 
+@csrf_exempt
+@require_POST
 def ViewComplaints(request):
     lid=request.POST['lid']
     ob=ComplaintTable.objects.filter(CARETAKER__LOGIN__id=lid)
@@ -282,6 +297,8 @@ def ViewComplaints(request):
         mdata.append(data)
     return JsonResponse({'status':'ok','data':mdata})
 
+@csrf_exempt
+@require_POST
 def SendFeedback(request):
     lid=request.POST['lid']
     feedback=request.POST['feedback']
@@ -294,6 +311,7 @@ def SendFeedback(request):
     ob.save()
     return JsonResponse({'status':'ok'})
 
+@csrf_exempt
 def ViewUserFeedbacks(request):
     ob=FeedbackTable.objects.all()
     mdata=[]
@@ -308,6 +326,8 @@ def ViewUserFeedbacks(request):
         mdata.append(data)
     return JsonResponse({'status':'ok','data':mdata})
 
+@csrf_exempt
+@require_POST
 def UserChangePassword(request):
     lid=request.POST['lid']
     current_password = request.POST['current_password']
@@ -315,13 +335,14 @@ def UserChangePassword(request):
     user = User.objects.get(id=lid)
     f = check_password(current_password, user.password)
     if f:
-        user = user
         user.set_password(new_password)
         user.save()
         return JsonResponse({'status': 'ok'})
     else:
         return JsonResponse({'status': 'fail'})
 
+@csrf_exempt
+@require_POST
 def ManagePatients(request):
     lid=request.POST['lid']
     name=request.POST['name']
@@ -339,6 +360,8 @@ def ManagePatients(request):
     ob.save()
     return JsonResponse({'status':'ok'})
 
+@csrf_exempt
+@require_POST
 def UpdatePatients(request):
     pid=request.POST['pid']
     name = request.POST['name']
@@ -357,6 +380,8 @@ def UpdatePatients(request):
     ob.save()
     return JsonResponse({'status': 'ok'})
 
+@csrf_exempt
+@require_POST
 def ViewPatients(request):
     lid=request.POST['lid']
     ob=PatientTable.objects.filter(CARETAKER__LOGIN__id=lid)
@@ -373,22 +398,28 @@ def ViewPatients(request):
         mdata.append(data)
     return JsonResponse({'status':'ok','data':mdata})
 
+@csrf_exempt
+@require_POST
 def DeletePatients(request):
     pid=request.POST['pid']
     PatientTable.objects.get(id=pid).delete()
     return JsonResponse({'status':'ok'})
 
+@csrf_exempt
+@require_POST
 def PatientRequestDetect(request):
     pid=request.POST.get('pid')
-    req=request.POST['request']
+    req=request.POST.get('request')
+    if not req:
+        return JsonResponse({'status': 'fail', 'message': 'No request text provided'})
     ob=PatientRequest()
     if pid:
         patient = PatientTable.objects.get(id=pid)
         ob.PATIENT=patient
         ob.request=req
-        ob.date=datetime.today()
+        # date is auto_now_add=True via request_time, no manual set needed
         ob.save()
-        
+
         # Trigger WebSocket update for Caretaker
         try:
             channel_layer = get_channel_layer()
@@ -402,29 +433,41 @@ def PatientRequestDetect(request):
             )
         except Exception as e:
             print("WebSocket push failed:", e)
-            
+
         return JsonResponse({'status':'ok'})
     else:
         return JsonResponse({'status':'fail', 'message':'No pid provided'})
 
 
+@csrf_exempt
+@require_POST
 def ViewPatientRequest(request):
     lid=request.POST['lid']
-    ob=PatientRequest.objects.filter(PATIENT__CARETAKER__LOGIN__id=lid,status='pending')
+    # Return pending requests + resolved requests from the last 24 hours
+    cutoff = timezone.now() - timedelta(hours=24)
+    ob=PatientRequest.objects.filter(
+        PATIENT__CARETAKER__LOGIN__id=lid
+    ).filter(
+        Q(status='pending') |
+        Q(status='Resolved', request_time__gte=cutoff)
+    ).order_by('-request_time')
+
     mdata=[]
     for i in ob:
         data={
             'id':i.id,
             'name':i.PATIENT.name,
             'photo':i.PATIENT.photo.url,
-            'request_time':i.request_time,
+            'request_time': i.request_time.isoformat(),  # ISO8601 for Flutter parsing
             'request':i.request,
             'status':i.status,
-            'date':i.date,
+            'date': i.request_time.date().isoformat(),  # Derived from request_time
         }
         mdata.append(data)
     return JsonResponse({'status':'ok','data':mdata})
 
+@csrf_exempt
+@require_POST
 def UpdatePatientRequest(request):
     rid=request.POST['rid']
     ob=PatientRequest.objects.get(id=rid)
@@ -432,8 +475,24 @@ def UpdatePatientRequest(request):
     ob.save()
     return JsonResponse({'status':'ok'})
 
+@csrf_exempt
+@require_POST
+def DeletePatientRequest(request):
+    """Delete a request record from history. Only resolved requests can be deleted."""
+    rid = request.POST.get('rid')
+    if not rid:
+        return JsonResponse({'status': 'fail', 'message': 'No rid provided'})
+    try:
+        ob = PatientRequest.objects.get(id=rid)
+        ob.delete()
+        return JsonResponse({'status': 'ok'})
+    except PatientRequest.DoesNotExist:
+        return JsonResponse({'status': 'fail', 'message': 'Request not found'})
+
 from django.db.models import Count
 
+@csrf_exempt
+@require_POST
 def PatientFrequentRequests(request):
     pid = request.POST.get('pid')
 
@@ -453,6 +512,8 @@ def PatientFrequentRequests(request):
     else:
         return JsonResponse({'status':'fail', 'message':'No pid provided'})
 
+@csrf_exempt
+@require_POST
 def TriggerSOS(request):
     pid = request.POST.get('pid')
     reason = request.POST.get('reason', 'Manual Emergency Button Pressed')
@@ -465,11 +526,13 @@ def TriggerSOS(request):
         return JsonResponse({'status':'ok', 'sos_id': ob.id})
     return JsonResponse({'status':'fail', 'message':'No pid provided'})
 
+@csrf_exempt
+@require_POST
 def CheckSOS(request):
     lid = request.POST.get('lid')
     if not lid:
         return JsonResponse({'status':'fail', 'message':'No lid provided'})
-        
+
     ob = SOSRequest.objects.filter(PATIENT__CARETAKER__LOGIN__id=lid, status='Pending')
     mdata = []
     for i in ob:
@@ -477,14 +540,16 @@ def CheckSOS(request):
             'id': i.id,
             'name': i.PATIENT.name,
             'photo': i.PATIENT.photo.url if i.PATIENT.photo else '',
-            'request_time': i.request_time,
+            'request_time': i.request_time.isoformat(),
             'status': i.status,
             'reason': i.reason,
-            'date': i.date,
+            'date': i.request_time.date().isoformat(),
         }
         mdata.append(data)
     return JsonResponse({'status':'ok', 'data': mdata})
 
+@csrf_exempt
+@require_POST
 def AcknowledgeSOS(request):
     sos_id = request.POST.get('sos_id')
     try:
@@ -495,6 +560,8 @@ def AcknowledgeSOS(request):
     except:
         return JsonResponse({'status':'fail'})
 
+@csrf_exempt
+@require_POST
 def CheckSOSAck(request):
     sos_id = request.POST.get('sos_id')
     try:
@@ -502,5 +569,3 @@ def CheckSOSAck(request):
         return JsonResponse({'status':'ok', 'sos_status': ob.status})
     except:
         return JsonResponse({'status':'fail'})
-
-

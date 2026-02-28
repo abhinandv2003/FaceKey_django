@@ -29,7 +29,7 @@ class DoubtTable(models.Model):
 
 class ComplaintTable(models.Model):
     complaint = models.CharField(max_length=800)
-    reply = models.CharField(max_length=800)
+    reply = models.CharField(max_length=800, default='pending')  # Fixed: added default
     date = models.DateField()
     CARETAKER = models.ForeignKey(CareTakerTable,on_delete=models.CASCADE)
 
@@ -49,10 +49,10 @@ class PatientTable(models.Model):
 
 class PatientRequest(models.Model):
     PATIENT = models.ForeignKey(PatientTable,on_delete=models.CASCADE)
-    request_time = models.DateTimeField(auto_now_add=True)
+    request_time = models.DateTimeField(auto_now_add=True)  # Single source of truth for date+time
     request = models.TextField()
     status = models.CharField(max_length=200,default='pending')
-    date = models.DateField()
+    # date field removed — derived from request_time in views to avoid data inconsistency
 
 class SOSRequest(models.Model):
     PATIENT = models.ForeignKey(PatientTable,on_delete=models.CASCADE)

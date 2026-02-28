@@ -1,3 +1,20 @@
+"""
+Assistive Face Mouse Control — Fresh Rewrite
+=======================================================
+Simplified Architecture:
+  1. camera_loop  → 30fps capture
+  2. ai_loop      → MediaPipe tracking, Simple Gesture Logic
+  3. mouse_loop   → 60fps smoothed cursor movement
+  4. webrtc_loop  → WebRTC streaming
+
+Robust Gesture Engine (No complex FSM):
+  - Tracks raw EAR and applies 3-frame hysteresis to prevent noise.
+  - While eyes are confirmed closed, timer starts.
+  - If timer reaches 2.0s, Pause is toggled IMMEDIATELY and blink tracking is blocked for that closure.
+  - When eyes open, if timer was < 0.6s and pause wasn't triggered, it registers a blink.
+  - Two blinks within 1.0s trigger a click.
+"""
+
 import sys
 import cv2
 import mediapipe as mp
@@ -13,47 +30,45 @@ import warnings
 import asyncio
 import websockets
 import numpy as np
-from aiortc import RTCPeerConnection, RTCSessionDescription, RTCIceCandidate, VideoStreamTrack
+from aiortc import RTCPeerConnection, RTCSessionDescription, VideoStreamTrack
+from aiortc.sdp import candidate_from_sdp
 from av import VideoFrame
 
 os.environ['TF_CPP_MIN_LOG_LEVEL'] = '3'
 warnings.filterwarnings('ignore')
 
+# ────────────────────────────────────────────────────────────
+#  DeepFace (emotion-based pain detection)
+# ────────────────────────────────────────────────────────────
 try:
     from deepface import DeepFace
     HAS_DEEPFACE = True
 except ImportError:
-    print("⚠️ DeepFace not found. Facial Pain Detection will be disabled.")
+    print("⚠️  DeepFace not found. Facial Pain Detection disabled.")
     HAS_DEEPFACE = False
 
-if len(sys.argv) > 1:
-    try:
-        PATIENT_ID = int(sys.argv[1])
-    except ValueError:
-        PATIENT_ID = 1
-else:
-    PATIENT_ID = 1
-
-def safe_move(x, y, screen_w, screen_h):
-    """Ensure cursor stays within screen boundaries"""
-    x = max(10, min(screen_w - 10, x))
-    y = max(10, min(screen_h - 10, y))
-    pyautogui.moveTo(x, y, _pause=False)
+PATIENT_ID = int(sys.argv[1]) if len(sys.argv) > 1 else 1
 
 SOSERVER_IP = "http://127.0.0.1:8000"
-SOS_URL = f"{SOSERVER_IP}/myapp/TriggerSOS/"
-WS_URL = f"ws://127.0.0.1:8000/ws/node/{PATIENT_ID}/"
-CONFIG_PATH = os.path.join(os.path.dirname(__file__), "ai_sos_config.json")
+SOS_URL     = f"{SOSERVER_IP}/myapp/TriggerSOS/"
+WS_URL      = f"ws://127.0.0.1:8000/ws/node/{PATIENT_ID}/"
 
-def is_ai_sos_enabled():
-    if not os.path.exists(CONFIG_PATH):
-        return True
+CONFIG_PATH   = os.path.join(os.path.dirname(__file__), "ai_sos_config.json")
+_sos_cache    = {'enabled': True, 'mtime': 0}
+
+def is_ai_sos_enabled() -> bool:
     try:
-        with open(CONFIG_PATH, 'r') as f:
-            data = json.load(f)
-            return data.get("ai_sos_enabled", True)
-    except Exception:
-        return True
+        if not os.path.exists(CONFIG_PATH): return True
+        mtime = os.path.getmtime(CONFIG_PATH)
+        if mtime != _sos_cache['mtime']:
+            with open(CONFIG_PATH, 'r') as f:
+                _sos_cache['enabled'] = json.load(f).get("ai_sos_enabled", True)
+            _sos_cache['mtime'] = mtime
+    except: pass
+    return _sos_cache['enabled']
+
+def safe_move(x, y, sw, sh):
+    pyautogui.moveTo(max(5, min(sw - 5, x)), max(5, min(sh - 5, y)), _pause=False)
 
 class CustomVideoTrack(VideoStreamTrack):
     def __init__(self, tracker):
@@ -62,567 +77,1314 @@ class CustomVideoTrack(VideoStreamTrack):
 
     async def recv(self):
         pts, time_base = await self.next_timestamp()
-        
         frame = None
-        # Get latest frame safely from the tracker without locking up the loop
         with self.tracker.frame_lock:
             if self.tracker.latest_frame is not None:
                 frame = self.tracker.latest_frame.copy()
-                
         if frame is None:
-            # If no frame yet, just send a blank black frame
             frame = np.zeros((480, 640, 3), dtype=np.uint8)
         else:
-            # Convert OpenCV BGR to RGB
             frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-
-        video_frame = VideoFrame.from_ndarray(frame, format="rgb24")
-        video_frame.pts = pts
-        video_frame.time_base = time_base
-        return video_frame
+        vf = VideoFrame.from_ndarray(frame, format="rgb24")
+        vf.pts, vf.time_base = pts, time_base
+        return vf
 
 class FaceMouseTracker:
+    # Tunable parameters
+    HEAD_DEAD_ZONE          = 0.010
+    BASE_HEAD_SENSITIVITY   = 35
+    ACCELERATION_FACTOR     = 60
+    MAX_SPEED               = 70
+    SMOOTHING_FACTOR        = 0.45
+
+    EAR_CAL_FRAMES          = 25
+    EAR_OPEN_RATIO          = 0.60
+    EAR_FALLBACK            = 0.15
+
+    EYE_CONFIRM_FRAMES      = 3
+    PAUSE_HOLD_DUR          = 2.0
+    DOUBLE_BLINK_WINDOW     = 1.5
+    MIN_BLINK_DUR           = 0.01
+    MAX_BLINK_DUR           = 1.50
+    CLICK_COOLDOWN          = 0.8
+
+    MOUTH_OPEN_THRESH       = 0.025
+    CHOKING_MOUTH_THRESH    = 0.060
+    SCROLL_DEAD_ZONE        = 0.005
+    SCROLL_SPEED            = 30
+
+    SOS_COOLDOWN            = 60.0
+    FALL_TIME_THRESHOLD     = 20.0
+    CHOKING_TIME_THRESHOLD  = 3.5
+    SEIZURE_DISTANCE_THRESH = 3.0
+    PAIN_TIME_THRESHOLD     = 6.0
+
     def __init__(self):
         self.screen_w, self.screen_h = pyautogui.size()
         pyautogui.FAILSAFE = False
 
-        self.HEAD_DEAD_ZONE = 0.010
-        self.BASE_HEAD_SENSITIVITY = 35
-        self.ACCELERATION_FACTOR = 60
-        self.MAX_SPEED = 70
-        self.EYE_BLINK_THRESHOLD = 0.018
-        self.DOUBLE_BLINK_TIME_WINDOW = 0.6
-        self.MIN_BLINK_DURATION = 0.05
-        self.MAX_BLINK_DURATION = 0.4
-        self.CLICK_COOLDOWN = 0.8
-        self.MOUTH_OPEN_THRESHOLD = 0.03
-        self.SCROLL_SPEED = 30
-        self.SMOOTHING_FACTOR = 0.45
-        self.PAUSE_GESTURE_DURATION = 2.0
+        self.ear_threshold = self.EAR_FALLBACK
+        self.ear_calibrated = False
+        self._ear_cal_samples = []
 
-        self.FALL_TIME_THRESHOLD = 20.0
-        self.CHOKING_TIME_THRESHOLD = 3.5
-        self.CHOKING_MOUTH_THRESHOLD = 0.10
-        self.SEIZURE_DISTANCE_THRESHOLD = 3.0
-        self.SEIZURE_TIME_WINDOW = 3.0
-        self.PAIN_TIME_THRESHOLD = 6.0
+        self.neutral_nose_x = None
+        self.neutral_nose_y = None
+        self._head_cal_frames = 0
 
-        self.SOS_COOLDOWN = 60.0
-        self.last_auto_sos_time = 0
-
-        self.running = True
+        # Debounce and basic gesture tracking
+        self.consec_closed = 0
+        self.consec_open = 0
+        self.eye_state_closed = False
+        self.close_start_time = 0
+        self.toggled_this_close = False
         
-        self.latest_frame = None
-        self.display_frame = None
-        self.frame_lock = threading.Lock()
+        self.blinks = []
+        self.last_click_time = 0
+
+        self.is_paused = False
         
-        self.target_dx = 0
-        self.target_dy = 0
+        # Shared targets for mouse loop
+        self.target_dx = 0.0
+        self.target_dy = 0.0
         self.target_scroll = 0
         self.do_click = False
         self.mouse_lock = threading.Lock()
 
+        self.latest_frame = None
+        self.display_frame = None
+        self.frame_lock = threading.Lock()
+        self.running = True
+        self.last_auto_sos_time = 0
+
         self.emotion_queue = queue.Queue(maxsize=1)
         self.current_emotion = "neutral"
-
         if HAS_DEEPFACE:
-            self.emotion_thread = threading.Thread(target=self.emotion_worker, daemon=True)
-            self.emotion_thread.start()
+            threading.Thread(target=self._emotion_worker, daemon=True).start()
 
-        self.camera_thread = threading.Thread(target=self.camera_loop, daemon=True)
-        self.ai_thread = threading.Thread(target=self.ai_loop, daemon=True)
-        self.mouse_thread = threading.Thread(target=self.mouse_loop, daemon=True)
-        
-        # WebRTC Asyncio Loop Thread
-        self.webrtc_thread = threading.Thread(target=self.start_webrtc_loop, daemon=True)
+        self.threads = [
+            threading.Thread(target=self._camera_loop, daemon=True),
+            threading.Thread(target=self._ai_loop, daemon=True),
+            threading.Thread(target=self._mouse_loop, daemon=True),
+            threading.Thread(target=self._start_webrtc, daemon=True)
+        ]
 
-    def start_webrtc_loop(self):
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-        loop.run_until_complete(self.webrtc_signaling_loop())
-        
-    async def webrtc_signaling_loop(self):
-        self.pc = None
-        while self.running:
-            try:
-                async with websockets.connect(WS_URL) as websocket:
-                    print(f"📡 WebRTC Node Connected: {WS_URL}")
-                    async for message in websocket:
-                        data = json.loads(message)
-                        source_caretaker = data.get('source_caretaker')
-                        payload = data.get('payload', {})
-                        type = payload.get('type')
-                        
-                        if type == 'offer':
-                            if self.pc:
-                                await self.pc.close()
-                                
-                            self.pc = RTCPeerConnection()
-                            video_track = CustomVideoTrack(self)
-                            self.pc.addTrack(video_track)
-                            
-                            # Add ICE Candidate Trickle handler
-                            @self.pc.on("icecandidate")
-                            async def on_icecandidate(candidate):
-                                if candidate:
-                                    response = {
-                                        "type": "webrtc_signal",
-                                        "target_caretaker_channel": source_caretaker,
-                                        "payload": {
-                                            "type": "candidate",
-                                            "sdpMid": candidate.sdpMid,
-                                            "sdpMLineIndex": candidate.sdpMLineIndex,
-                                            "candidate": candidate.candidate
-                                        }
-                                    }
-                                    await websocket.send(json.dumps(response))
-                                    
-                            offer = RTCSessionDescription(sdp=payload['sdp'], type=payload['type'])
-                            await self.pc.setRemoteDescription(offer)
-                            
-                            answer = await self.pc.createAnswer()
-                            await self.pc.setLocalDescription(answer)
-                            
-                            response = {
-                                "type": "webrtc_signal",
-                                "target_caretaker_channel": source_caretaker,
-                                "payload": {
-                                    "type": "answer",
-                                    "sdp": self.pc.localDescription.sdp
-                                }
-                            }
-                            await websocket.send(json.dumps(response))
-                            print("🎥 Sent WebRTC Answer. Streaming Started.")
-                            
-                        elif type == 'candidate':
-                            if self.pc:
-                                candidate = RTCIceCandidate(
-                                    candidate=payload['candidate'],
-                                    sdpMid=payload['sdpMid'],
-                                    sdpMLineIndex=payload['sdpMLineIndex']
-                                )
-                                await self.pc.addIceCandidate(candidate)
-                                
-                        elif type == 'stop':
-                            if self.pc:
-                                await self.pc.close()
-                                self.pc = None
-                                print("🛑 WebRTC Stream Stopped by Caretaker.")
-                                
-            except Exception as e:
-                print(f"⚠️ WebRTC Signaling Error: {e}")
-                await asyncio.sleep(3) # Reconnect delay
+    def _ear6(self, lm, p1, p2, p3, p4, p5, p6):
+        pt = lambda i: np.array([lm[i].x, lm[i].y])
+        v1 = np.linalg.norm(pt(p2) - pt(p6))
+        v2 = np.linalg.norm(pt(p3) - pt(p5))
+        h  = np.linalg.norm(pt(p1) - pt(p4))
+        return (v1 + v2) / (2.0 * h) if h > 1e-6 else 0.0
 
-    def trigger_auto_sos(self, reason):
-        now = time.time()
-        if now - self.last_auto_sos_time < self.SOS_COOLDOWN:
-            return 
-            
-        print(f"\n🚨🚨 AI AUTO-SOS TRIGGERED: {reason} 🚨🚨")
-        self.last_auto_sos_time = now
-        
-        def post_req():
-            try:
-                requests.post(SOS_URL, data={'pid': PATIENT_ID, 'reason': reason}, timeout=5)
-                import winsound
-                winsound.PlaySound("SystemAsterisk", winsound.SND_ALIAS | winsound.SND_ASYNC)
-            except Exception as e:
-                print(f"Failed to send Auto-SOS: {e}")
-                
-        threading.Thread(target=post_req, daemon=True).start()
-        
-    def emotion_worker(self):
-        while self.running:
-            try:
-                frame = self.emotion_queue.get(timeout=1)
-                results = DeepFace.analyze(frame, actions=['emotion'], enforce_detection=False, silent=True)
-                if isinstance(results, list) and len(results) > 0:
-                    self.current_emotion = results[0]['dominant_emotion']
-                else:
-                    self.current_emotion = "neutral"
-            except queue.Empty:
-                continue
-            except Exception:
-                self.current_emotion = "neutral"
+    def _get_both_ear(self, lm):
+        L = self._ear6(lm, 33, 160, 158, 133, 153, 144)
+        R = self._ear6(lm, 362, 385, 387, 263, 373, 380)
+        return L, R
 
-    def camera_loop(self):
+    def _get_mouth_ratio(self, lm):
+        return abs(lm[14].y - lm[13].y)
+
+    def _camera_loop(self):
         cap = cv2.VideoCapture(0)
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
-        
+        cap.set(cv2.CAP_PROP_FPS, 30)
         while self.running:
             ret, frame = cap.read()
             if not ret:
                 time.sleep(0.01)
                 continue
-            
             frame = cv2.flip(frame, 1)
             with self.frame_lock:
-                self.latest_frame = frame.copy()
-                
+                self.latest_frame = frame
         cap.release()
 
-    def get_eye_aspect_ratio(self, eye_landmarks):
-        return abs(eye_landmarks[0][1] - eye_landmarks[1][1])
+    def _trigger_sos(self, reason):
+        now = time.time()
+        if now - self.last_auto_sos_time < self.SOS_COOLDOWN: return
+        self.last_auto_sos_time = now
+        print(f"\n🚨 AI AUTO-SOS: {reason}")
+        def _post():
+            try:
+                requests.post(SOS_URL, data={'pid': PATIENT_ID, 'reason': reason}, timeout=5)
+                import winsound
+                winsound.PlaySound("SystemAsterisk", winsound.SND_ALIAS | winsound.SND_ASYNC)
+            except: pass
+        threading.Thread(target=_post, daemon=True).start()
 
-    def get_mouth_aspect_ratio(self, mouth_landmarks):
-        return abs(mouth_landmarks[0][1] - mouth_landmarks[1][1])
+    def _emotion_worker(self):
+        while self.running:
+            try:
+                frame = self.emotion_queue.get(timeout=1)
+                res = DeepFace.analyze(frame, actions=['emotion'], enforce_detection=False, silent=True)
+                self.current_emotion = (res[0] if isinstance(res, list) else res).get('dominant_emotion', 'neutral')
+            except: pass
 
-    def detect_double_blink(self, both_eyes_closed, current_time, blink_times, eyes_currently_closed, eye_close_start_time, last_click_time):
-        do_click = False
-        if both_eyes_closed and not eyes_currently_closed:
-            eyes_currently_closed = True
-            eye_close_start_time = current_time
-
-        elif not both_eyes_closed and eyes_currently_closed:
-            eyes_currently_closed = False
-
-            if eye_close_start_time is not None:
-                blink_duration = current_time - eye_close_start_time
-
-                if self.MIN_BLINK_DURATION <= blink_duration <= self.MAX_BLINK_DURATION:
-                    blink_times.append(current_time)
-                    blink_times[:] = [t for t in blink_times if current_time - t <= self.DOUBLE_BLINK_TIME_WINDOW]
-
-                    if len(blink_times) >= 2:
-                        time_between_blinks = blink_times[-1] - blink_times[-2]
-
-                        if time_between_blinks <= self.DOUBLE_BLINK_TIME_WINDOW:
-                            if current_time - last_click_time > self.CLICK_COOLDOWN:
-                                blink_times.clear()
-                                last_click_time = current_time
-                                do_click = True
-                                
-        return do_click, blink_times, eyes_currently_closed, eye_close_start_time, last_click_time
-
-    def ai_loop(self):
-        mp_face_mesh = mp.solutions.face_mesh
-        mp_draw = mp.solutions.drawing_utils
-        
-        face_mesh = mp_face_mesh.FaceMesh(
-            refine_landmarks=True,
-            max_num_faces=1,
-            min_detection_confidence=0.7,
-            min_tracking_confidence=0.7
+    def _ai_loop(self):
+        face_mesh = mp.solutions.face_mesh.FaceMesh(
+            refine_landmarks=True, max_num_faces=1,
+            min_detection_confidence=0.5, min_tracking_confidence=0.5
         )
-        
-        neutral_nose_x = None
-        neutral_nose_y = None
-        calibration_frames = 30
-        frame_count = 0
-        
-        blink_times = []
-        last_click_time = 0
-        eyes_currently_closed = False
-        eye_close_start_time = None
-        
-        seizure_history = []
-        prev_nose_x = None
-        prev_nose_y = None
-        
-        face_absence_start = None
-        mouth_open_start = None
-        pain_start = None
-        
-        pause_gesture_start = None
-        is_paused = False
+        draw_spec_mesh = mp.solutions.drawing_utils.DrawingSpec(color=(0,255,0), thickness=1, circle_radius=0)
+        draw_spec_conn = mp.solutions.drawing_utils.DrawingSpec(color=(0,100,0), thickness=1)
+
+        last_frame_id = None
+        face_absent_t = None
+        mouth_open_t = None
+        pain_t = None
+        prev_nose = None
+        seizure_hist = []
+
+        while self.running:
+            frame = None
+            with self.frame_lock:
+                if self.latest_frame is not None and id(self.latest_frame) != last_frame_id:
+                    frame = self.latest_frame.copy()
+                    last_frame_id = id(self.latest_frame)
+            if frame is None:
+                time.sleep(0.005)
+                continue
+
+            now = time.time()
+            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            res = face_mesh.process(rgb)
+            ai = is_ai_sos_enabled()
+
+            st_text = "No face detected"
+            st_color = (0, 0, 255)
+
+            if not res.multi_face_landmarks:
+                if ai:
+                    face_absent_t = face_absent_t or now
+                    if now - face_absent_t > 20.0:
+                        self._trigger_sos("Patient Out of Bed / Possible Fall")
+                        face_absent_t = now
+                    cv2.putText(frame, f"Face absent: {now - face_absent_t:.0f}s", (10, 60), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 165, 255), 1)
+            else:
+                face_absent_t = None
+                face = res.multi_face_landmarks[0]
+                lm = face.landmark
+                mp.solutions.drawing_utils.draw_landmarks(frame, face, mp.solutions.face_mesh.FACEMESH_TESSELATION, draw_spec_mesh, draw_spec_conn)
+                
+                nose = lm[1]
+                left_ear, right_ear = self._get_both_ear(lm)
+
+                # 1. Calibration
+                if not self.ear_calibrated:
+                    avg = (left_ear + right_ear) / 2.0
+                    if avg > 0.10: self._ear_cal_samples.append(avg)
+                    if len(self._ear_cal_samples) >= self.EAR_CAL_FRAMES:
+                        self.ear_threshold = round(np.mean(self._ear_cal_samples) * self.EAR_OPEN_RATIO, 4)
+                        self.ear_calibrated = True
+
+                if self.neutral_nose_x is None:
+                    self._head_cal_frames += 1
+                    st_text = f"Calibrating... {self._head_cal_frames}/25"
+                    st_color = (255, 165, 0)
+                    if self._head_cal_frames >= 25:
+                        self.neutral_nose_x, self.neutral_nose_y = nose.x, nose.y
+                else:
+                    # 2. Track Head
+                    dx = nose.x - self.neutral_nose_x
+                    dy = nose.y - self.neutral_nose_y
+                    if abs(dx) < self.HEAD_DEAD_ZONE: dx = 0
+                    if abs(dy) < self.HEAD_DEAD_ZONE: dy = 0
+
+                    move_x = max(-self.MAX_SPEED, min(self.MAX_SPEED, dx * self.BASE_HEAD_SENSITIVITY * (1.0 + abs(dx) * self.ACCELERATION_FACTOR)))
+                    move_y = max(-self.MAX_SPEED, min(self.MAX_SPEED, dy * self.BASE_HEAD_SENSITIVITY * (1.0 + abs(dy) * self.ACCELERATION_FACTOR)))
+
+                    # 3. Simple Gesture Engine (Robust)
+                    avg_ear = (left_ear + right_ear) / 2.0
+                    raw_closed = (avg_ear < self.ear_threshold)
+                    
+                    if raw_closed:
+                        self.consec_closed += 1
+                        self.consec_open = 0
+                    else:
+                        self.consec_open += 1
+                        self.consec_closed = 0
+
+                    local_click = False
+
+                    # Rising edge: immediately closed (catches fast blinks)
+                    if not self.eye_state_closed and self.consec_closed >= 1:
+                        self.eye_state_closed = True
+                        self.close_start_time = now
+                        self.toggled_this_close = False
+
+                    # Falling edge: confirmed open after a tiny delay (2 frames)
+                    # This prevents 1-frame camera noise from breaking a 2-second pause hold
+                    elif self.eye_state_closed and self.consec_open >= 2:
+                        self.eye_state_closed = False
+                        duration = now - self.close_start_time
+                        
+                        # Only check for blinks if we DID NOT trigger pause
+                        if not self.toggled_this_close:
+                            if self.MIN_BLINK_DUR <= duration <= self.MAX_BLINK_DUR:
+                                self.blinks.append(now)
+                                print(f"👁️ Blink detected! Duration: {duration:.3f}s (Blinks in queue: {len(self.blinks)})")
+                            else:
+                                print(f"   [Ignored Blink] Duration: {duration:.3f}s (Out of bounds)")
+                                
+                    # Drop old blinks
+                    self.blinks = [t for t in self.blinks if now - t <= self.DOUBLE_BLINK_WINDOW]
+
+                    # Check for clicks
+                    if len(self.blinks) >= 2:
+                        if now - self.last_click_time > self.CLICK_COOLDOWN:
+                            local_click = True
+                            self.last_click_time = now
+                            print("🖱️ MOUSE CLICK TRIGGERED!")
+                        self.blinks.clear()
+
+                    # Check for pause hold WHILE eyes are closed
+                    if self.eye_state_closed and not self.toggled_this_close:
+                        duration = now - self.close_start_time
+                        if duration >= self.PAUSE_HOLD_DUR:
+                            self.is_paused = not self.is_paused
+                            self.toggled_this_close = True
+                            self.blinks.clear()
+                            try:
+                                import winsound
+                                winsound.Beep(500 if self.is_paused else 1200, 300)
+                            except: pass
+
+                    # 4. Scroll vs Cursor
+                    mouth_gap = self._get_mouth_ratio(lm)
+                    is_scrolling = (mouth_gap > self.MOUTH_OPEN_THRESH)
+                    
+                    target_sx, target_sy, target_sc = 0.0, 0.0, 0
+                    
+                    if self.is_paused:
+                        st_text = "PAUSED (Close eyes 2s to resume)"
+                        st_color = (128,128,128)
+                        local_click = False
+                    elif is_scrolling:
+                        if abs(dy) > self.SCROLL_DEAD_ZONE:
+                            target_sc = int(-dy * self.SCROLL_SPEED * 3)
+                        st_text = "SCROLL MODE"
+                        st_color = (255,0,255)
+                    else:
+                        target_sx, target_sy = move_x, move_y
+                        if local_click: st_text, st_color = "CLICK!", (0,255,255)
+                        elif abs(move_x)>0.1 or abs(move_y)>0.1: st_text, st_color = "Moving", (0,255,0)
+                        else: st_text, st_color = "Ready", (0,200,0)
+
+                    with self.mouse_lock:
+                        self.target_dx = target_sx
+                        self.target_dy = target_sy
+                        self.target_scroll = target_sc
+                        if local_click: self.do_click = True
+
+                    # 5. AI SOS logic
+                    if ai:
+                        if prev_nose:
+                            seizure_hist.append((now, math.hypot(nose.x - prev_nose[0], nose.y - prev_nose[1])))
+                        seizure_hist = [t for t in seizure_hist if now - t[0] <= 3.0]
+                        tot_dist = sum(v for _, v in seizure_hist)
+                        if tot_dist >= self.SEIZURE_DISTANCE_THRESH:
+                            self._trigger_sos("Seizure & Erratic Motion")
+                            seizure_hist.clear()
+                        prev_nose = (nose.x, nose.y)
+
+                        if mouth_gap > self.CHOKING_MOUTH_THRESH:
+                            mouth_open_t = mouth_open_t or now
+                            if now - mouth_open_t > self.CHOKING_TIME_THRESHOLD:
+                                self._trigger_sos("Choking / Emergency")
+                                mouth_open_t = now
+                        else: mouth_open_t = None
+
+                        if HAS_DEEPFACE:
+                            if self.emotion_queue.empty():
+                                try: self.emotion_queue.put_nowait(rgb)
+                                except: pass
+                            cv2.putText(frame, f"Emotion: {self.current_emotion}", (450, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0,255,255), 1)
+                            if self.current_emotion in ['fear', 'sad', 'angry']:
+                                pain_t = pain_t or now
+                                if now - pain_t > self.PAIN_TIME_THRESHOLD:
+                                    self._trigger_sos(f"Facial Distress: {self.current_emotion}")
+                                    pain_t = now
+                            else: pain_t = None
+
+                    # HUD
+                    cv2.putText(frame, f"EAR: L {left_ear:.3f} R {right_ear:.3f} Th: {self.ear_threshold:.3f}", (10, 60), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (200,200,200), 1)
+                    cv2.putText(frame, f"Blinks: {len(self.blinks)}/2 (Double blink: Click)", (10, 85), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255,255,0), 1)
+                    cv2.putText(frame, f"Mouth: {mouth_gap:.4f} Th: {self.MOUTH_OPEN_THRESH:.3f}", (10, 110), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (200,200,200), 1)
+                    
+                    if self.eye_state_closed and not self.toggled_this_close:
+                        held = min(1.0, (now - self.close_start_time) / self.PAUSE_HOLD_DUR)
+                        cv2.rectangle(frame, (10, 450), (10 + int(held * 600), 460), (0,100,255) if self.is_paused else (0,255,0), -1)
+                        cv2.putText(frame, f"Holding for {'Resume' if self.is_paused else 'Pause'}", (10, 440), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255,255,255), 1)
+
+            cv2.putText(frame, st_text, (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.8, st_color, 2)
+            cv2.putText(frame, "ESC to exit", (10, 470), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (200,200,200), 1)
+            with self.frame_lock: self.display_frame = frame
+
+    def _mouse_loop(self):
+        smooth_x, smooth_y = 0.0, 0.0
+        frame_time = 1.0 / 60.0
+        while self.running:
+            t0 = time.time()
+            with self.mouse_lock:
+                tx, ty = self.target_dx, self.target_dy
+                do_click = self.do_click
+                scroll = self.target_scroll
+                pause = self.is_paused
+                self.do_click = False
+                self.target_scroll = 0
+
+            if pause:
+                smooth_x, smooth_y = 0.0, 0.0
+            else:
+                smooth_x = smooth_x * (1 - self.SMOOTHING_FACTOR) + tx * self.SMOOTHING_FACTOR
+                smooth_y = smooth_y * (1 - self.SMOOTHING_FACTOR) + ty * self.SMOOTHING_FACTOR
+                if abs(smooth_x) > 0.1 or abs(smooth_y) > 0.1:
+                    cx, cy = pyautogui.position()
+                    safe_move(cx + int(smooth_x), cy + int(smooth_y), self.screen_w, self.screen_h)
+                if do_click: pyautogui.click()
+                if scroll != 0: pyautogui.scroll(scroll)
+            
+            elapsed = time.time() - t0
+            if elapsed < frame_time: time.sleep(frame_time - elapsed)
+
+    def _start_webrtc(self):
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        loop.run_until_complete(self._webrtc_loop())
+
+    async def _webrtc_loop(self):
+        pc = None
+        while self.running:
+            try:
+                async with websockets.connect(WS_URL) as ws:
+                    print(f"📡 WebRTC Node Connected: {WS_URL}")
+                    async for raw in ws:
+                        data = json.loads(raw)
+                        src = data.get('source_caretaker')
+                        payload = data.get('payload', {})
+                        ptype = payload.get('type')
+                        
+                        if ptype == 'offer':
+                            if pc: await pc.close()
+                            pc = RTCPeerConnection()
+                            pc.addTrack(CustomVideoTrack(self))
+                            
+                            @pc.on("icecandidate")
+                            async def on_ice(c):
+                                if c:
+                                    await ws.send(json.dumps({"type": "webrtc_signal", "target_caretaker_channel": src, "payload": {"type": "candidate", "sdpMid": c.sdpMid, "sdpMLineIndex": c.sdpMLineIndex, "candidate": c.candidate}}))
+                            
+                            await pc.setRemoteDescription(RTCSessionDescription(sdp=payload['sdp'], type='offer'))
+                            ans = await pc.createAnswer()
+                            await pc.setLocalDescription(ans)
+                            await ws.send(json.dumps({"type": "webrtc_signal", "target_caretaker_channel": src, "payload": {"type": "answer", "sdp": pc.localDescription.sdp}}))
+                        elif ptype == 'candidate' and pc:
+                            try:
+                                cs = payload.get('candidate', '')
+                                if cs.startswith('candidate:'): cs = cs[10:]
+                                cand = candidate_from_sdp(cs)
+                                cand.sdpMid = payload.get('sdpMid')
+                                cand.sdpMLineIndex = payload.get('sdpMLineIndex')
+                                await pc.addIceCandidate(cand)
+                            except: pass
+                        elif ptype == 'stop' and pc:
+                            await pc.close()
+                            pc = None
+            except:
+                await asyncio.sleep(3)
+
+    def main_loop(self):
+        for thr in self.threads: thr.start()
+        print("\n⏳ Calibrating... Keep head straight.\n")
+        win = False
+        while self.running:
+            df = None
+            with self.frame_lock: df = self.display_frame
+            if df is not None:
+                if not win:
+                    cv2.namedWindow("Face Mouse")
+                    win = True
+                cv2.imshow("Face Mouse", df)
+            
+            if cv2.waitKey(1) & 0xFF == 27: break
+            if win:
+                try:
+                    if cv2.getWindowProperty("Face Mouse", cv2.WND_PROP_VISIBLE) < 1: break
+                except: pass
+        self.running = False
+        cv2.destroyAllWindows()
+
+if __name__ == "__main__":
+    try:
+        t = FaceMouseTracker()
+        t.main_loop()
+    except KeyboardInterrupt:
+        t.running = False
+        cv2.destroyAllWindows()
+
+
+'''
+--- OLD BACKUP CODE ---
+
+"""
+Assistive Face Mouse Control — Production-Ready Rewrite
+=======================================================
+Architecture:
+  camera_loop  → captures frames at 30fps
+  ai_loop      → processes frames: MediaPipe FaceMesh, gesture FSM, state updates
+  mouse_loop   → applies smoothed cursor movement at 60fps
+  webrtc_loop  → streams video to Flutter app via WebRTC
+
+Gesture FSM (Finite State Machine):
+  NORMAL  ──[sustained eye close ≥ 2s]──▶  PAUSED
+  PAUSED  ──[sustained eye close ≥ 2s]──▶  NORMAL
+  NORMAL  ──[double blink < 0.6s]       ──▶  CLICK  (momentary)
+  
+  ⚠ During PAUSE HOLD (counting towards toggle), blink accumulation is FROZEN.
+  ⚠ 500ms blackout after pause toggle prevents phantom clicks.
+
+EAR Calibration:
+  First 60 frames: collect open-eye EAR samples.
+  BLINK_THRESHOLD = mean(samples) * 0.60   (60% of natural open-eye EAR)
+  This is user-adaptive — no hardcoded value.
+"""
+
+import sys
+import cv2
+import mediapipe as mp
+import pyautogui
+import time
+import requests
+import threading
+import math
+import os
+import json
+import queue
+import warnings
+import asyncio
+import websockets
+import numpy as np
+from aiortc import RTCPeerConnection, RTCSessionDescription, VideoStreamTrack
+from aiortc.sdp import candidate_from_sdp
+from av import VideoFrame
+
+os.environ['TF_CPP_MIN_LOG_LEVEL'] = '3'
+warnings.filterwarnings('ignore')
+
+# ────────────────────────────────────────────────────────────
+#  Optional DeepFace (emotion-based pain detection)
+# ────────────────────────────────────────────────────────────
+try:
+    from deepface import DeepFace
+    HAS_DEEPFACE = True
+except ImportError:
+    print("⚠️  DeepFace not found. Facial Pain Detection disabled.")
+    HAS_DEEPFACE = False
+
+# ────────────────────────────────────────────────────────────
+#  Patient ID from command line
+# ────────────────────────────────────────────────────────────
+if len(sys.argv) > 1:
+    try:
+        PATIENT_ID = int(sys.argv[1])
+    except ValueError:
+        PATIENT_ID = 1
+else:
+    PATIENT_ID = 1
+
+# ────────────────────────────────────────────────────────────
+#  Network endpoints
+# ────────────────────────────────────────────────────────────
+SOSERVER_IP = "http://127.0.0.1:8000"
+SOS_URL     = f"{SOSERVER_IP}/myapp/TriggerSOS/"
+WS_URL      = f"ws://127.0.0.1:8000/ws/node/{PATIENT_ID}/"
+
+# ────────────────────────────────────────────────────────────
+#  AI-SOS config — cached to avoid disk I/O every frame
+# ────────────────────────────────────────────────────────────
+CONFIG_PATH   = os.path.join(os.path.dirname(__file__), "ai_sos_config.json")
+_sos_cache    = {'enabled': True, 'mtime': 0}
+
+def is_ai_sos_enabled() -> bool:
+    try:
+        if not os.path.exists(CONFIG_PATH):
+            return True
+        mtime = os.path.getmtime(CONFIG_PATH)
+        if mtime != _sos_cache['mtime']:
+            with open(CONFIG_PATH, 'r') as f:
+                _sos_cache['enabled'] = json.load(f).get("ai_sos_enabled", True)
+            _sos_cache['mtime'] = mtime
+    except Exception:
+        pass
+    return _sos_cache['enabled']
+
+# ────────────────────────────────────────────────────────────
+#  Safe mouse move (keep cursor inside screen bounds)
+# ────────────────────────────────────────────────────────────
+def safe_move(x, y, sw, sh):
+    pyautogui.moveTo(max(5, min(sw - 5, x)), max(5, min(sh - 5, y)), _pause=False)
+
+
+# ════════════════════════════════════════════════════════════
+#  WebRTC Video Track
+# ════════════════════════════════════════════════════════════
+class CustomVideoTrack(VideoStreamTrack):
+    def __init__(self, tracker):
+        super().__init__()
+        self.tracker = tracker
+
+    async def recv(self):
+        pts, time_base = await self.next_timestamp()
+        frame = None
+        with self.tracker.frame_lock:
+            if self.tracker.latest_frame is not None:
+                frame = self.tracker.latest_frame.copy()
+        if frame is None:
+            frame = np.zeros((480, 640, 3), dtype=np.uint8)
+        else:
+            frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+        vf = VideoFrame.from_ndarray(frame, format="rgb24")
+        vf.pts, vf.time_base = pts, time_base
+        return vf
+
+
+# ════════════════════════════════════════════════════════════
+#  Gesture FSM States
+# ════════════════════════════════════════════════════════════
+class GestureState:
+    NORMAL     = "NORMAL"      # Fully active
+    PAUSE_HOLD = "PAUSE_HOLD"  # Eyes closed, counting towards pause/resume toggle
+    PAUSED     = "PAUSED"      # Mouse movement frozen
+    BLACKOUT   = "BLACKOUT"    # 500ms after toggle — ignore all blinks
+
+
+# ════════════════════════════════════════════════════════════
+#  Main Face Mouse Tracker
+# ════════════════════════════════════════════════════════════
+class FaceMouseTracker:
+    # ── Tunable parameters ──────────────────────────────────
+    HEAD_DEAD_ZONE          = 0.010
+    BASE_HEAD_SENSITIVITY   = 35
+    ACCELERATION_FACTOR     = 60
+    MAX_SPEED               = 70
+    SMOOTHING_FACTOR        = 0.45
+
+    # EAR calibration — adaptive, set after calibration phase
+    EAR_CAL_FRAMES          = 25      # frames to sample (takes ~1s at 25fps)
+    EAR_OPEN_RATIO          = 0.55    # blink threshold = open_mean * 0.55
+    EAR_FALLBACK_THRESHOLD  = 0.15    # used while calibration is in progress
+
+    # Blink / double-click parameters
+    EYE_CONFIRM_FRAMES  = 3       # consecutive frames needed to confirm eye state change
+    DOUBLE_BLINK_WINDOW = 1.0     # seconds: time window for double-blink (was 0.6 — too tight)
+    MIN_BLINK_DURATION  = 0.05    # minimum valid blink duration
+    MAX_BLINK_DURATION  = 0.55    # maximum valid blink duration (was 0.4 — missed slower blinks)
+    CLICK_COOLDOWN      = 0.80    # min time between consecutive clicks
+
+    # Pause gesture
+    PAUSE_HOLD_DURATION     = 2.00    # seconds eyes must stay closed to toggle pause
+    PAUSE_TOGGLE_COOLDOWN   = 3.00    # min time between two pause toggles
+    POST_TOGGLE_BLACKOUT    = 0.50    # seconds after toggle where blinks are ignored
+
+    # Mouth scroll / choking
+    # IMPORTANT: _get_mouth_ratio() returns raw normalized Y-distance (|top_y - bot_y|),
+    # NOT a ratio, so thresholds are small values in 0.0-0.05 range.
+    MOUTH_OPEN_THRESHOLD    = 0.025   # mouth clearly open (scroll trigger)
+    CHOKING_MOUTH_THRESHOLD = 0.055   # mouth very wide open (SOS trigger)
+    SCROLL_SPEED            = 30
+    SCROLL_DEAD_ZONE        = 0.005
+
+    # AI-SOS thresholds
+    SOS_COOLDOWN            = 60.0
+    FALL_TIME_THRESHOLD     = 20.0
+    CHOKING_TIME_THRESHOLD  = 3.5
+    SEIZURE_DISTANCE_THRESH = 3.0
+    SEIZURE_TIME_WINDOW     = 3.0
+    PAIN_TIME_THRESHOLD     = 6.0
+
+    def __init__(self):
+        self.screen_w, self.screen_h = pyautogui.size()
+        pyautogui.FAILSAFE = False
+
+        # Adaptive EAR threshold (set after calibration)
+        self.ear_threshold        = self.EAR_FALLBACK_THRESHOLD
+        self.ear_calibrated       = False
+        self._ear_cal_samples     = []
+
+        # Head position calibration
+        self.neutral_nose_x       = None
+        self.neutral_nose_y       = None
+        self._head_cal_frames     = 0
+        self._head_cal_target     = 25   # ~1 second at 25fps
+
+        # Gesture FSM state
+        self.gesture_state        = GestureState.NORMAL
+        self._pause_hold_start    = None
+        self._last_toggle_time    = 0
+        self._blackout_start      = None
+
+        # EAR hysteresis counters — require N consecutive frames to confirm state change.
+        # This prevents a single noisy MediaPipe frame from triggering false blinks
+        # or resetting the pause hold timer during sustained eye closure.
+        self._consec_closed       = 0   # consecutive frames where both EARs < threshold
+        self._consec_open         = 0   # consecutive frames where any EAR >= threshold
+
+        # Blink / click tracking
+        self._blink_times         = []
+        self._eye_confirmed_closed = False  # debounced eye state (True = confirmed closed)
+        self._eye_close_start     = None
+        self._last_click_time     = 0
+
+        # SOS state
+        self.last_auto_sos_time   = 0
+
+        # Shared state between ai_loop → mouse_loop (protected by mouse_lock)
+        self.target_dx            = 0.0
+        self.target_dy            = 0.0
+        self.target_scroll        = 0
+        self.do_click             = False
+        self.is_paused_flag       = False     # readable by mouse_loop
+        self.mouse_lock           = threading.Lock()
+
+        # Shared frame buffers (protected by frame_lock)
+        self.latest_frame         = None
+        self.display_frame        = None
+        self.frame_lock           = threading.Lock()
+
+        # Running flag
+        self.running              = True
+
+        # DeepFace emotion queue
+        self.emotion_queue        = queue.Queue(maxsize=1)
+        self.current_emotion      = "neutral"
+        if HAS_DEEPFACE:
+            threading.Thread(target=self._emotion_worker, daemon=True).start()
+
+        # Threads
+        self._cam_thread    = threading.Thread(target=self._camera_loop,   daemon=True)
+        self._ai_thread     = threading.Thread(target=self._ai_loop,       daemon=True)
+        self._mouse_thread  = threading.Thread(target=self._mouse_loop,    daemon=True)
+        self._webrtc_thread = threading.Thread(target=self._start_webrtc,  daemon=True)
+
+    # ────────────────────────────────────────────────────────
+    #  EAR — 6-Landmark Standard Formula
+    # ────────────────────────────────────────────────────────
+    def _ear6(self, lm, p1, p2, p3, p4, p5, p6):
+        """Standard 6-point Eye Aspect Ratio (Soukupova & Cech, 2016).
+        Indices map to: outer-left, top-outer, top-inner, outer-right, bot-inner, bot-outer.
+        """
+        pt = lambda i: np.array([lm[i].x, lm[i].y])
+        v1 = np.linalg.norm(pt(p2) - pt(p6))
+        v2 = np.linalg.norm(pt(p3) - pt(p5))
+        h  = np.linalg.norm(pt(p1) - pt(p4))
+        return (v1 + v2) / (2.0 * h) if h > 1e-6 else 0.0
+
+    def _get_both_ear(self, lm):
+        """Returns (left_ear, right_ear) using 6 landmarks each."""
+        # Left eye  — MediaPipe 468-landmark map
+        L = self._ear6(lm, 33, 160, 158, 133, 153, 144)
+        # Right eye
+        R = self._ear6(lm, 362, 385, 387, 263, 373, 380)
+        return L, R
+
+    def _update_ear_calibration(self, left_ear, right_ear):
+        """Collect open-eye EAR samples and set adaptive threshold once done."""
+        if self.ear_calibrated:
+            return
+        avg = (left_ear + right_ear) / 2.0
+        if avg > 0.10:  # Only record plausible open-eye values
+            self._ear_cal_samples.append(avg)
+        if len(self._ear_cal_samples) >= self.EAR_CAL_FRAMES:
+            mean_open = float(np.mean(self._ear_cal_samples))
+            self.ear_threshold = round(mean_open * self.EAR_OPEN_RATIO, 4)
+            self.ear_calibrated = True
+            print(f"✅ EAR Calibrated: open_mean={mean_open:.4f}  threshold={self.ear_threshold:.4f}")
+
+    # ────────────────────────────────────────────────────────
+    #  Mouth Aspect Ratio (simple vertical/horizontal)
+    # ────────────────────────────────────────────────────────
+    def _get_mouth_ratio(self, lm):
+        """Returns the vertical gap between inner lips (landmark 13=upper, 14=lower).
+        This is a raw normalized Y-distance, same scale as the original implementation.
+        Range: ~0.002 (closed) to ~0.060 (wide open).
+        """
+        return abs(lm[14].y - lm[13].y)
+
+    # ────────────────────────────────────────────────────────
+    #  Gesture FSM — called every AI frame
+    # ────────────────────────────────────────────────────────
+    def _process_eye_gestures(self, left_ear, right_ear, now):
+        """
+        Hysteresis-based eye gesture FSM.
+        Uses frame-count confirmation before accepting eye state changes, so a
+        single noisy MediaPipe frame cannot reset the pause timer or fake a blink.
+
+        Pause gesture:  both eyes confirmed CLOSED for >= PAUSE_HOLD_DURATION seconds
+        Double-blink:   two quick blinks (each 0.05–0.55s), both within 1.0s of each other
+        """
+        raw_closed = (left_ear < self.ear_threshold and right_ear < self.ear_threshold)
+        do_click   = False
+        gs         = self.gesture_state
+
+        # ── Update hysteresis counters ──────────────────────────────────
+        if raw_closed:
+            self._consec_closed += 1
+            self._consec_open    = 0
+        else:
+            self._consec_open   += 1
+            self._consec_closed  = 0
+
+        # State is only confirmed after EYE_CONFIRM_FRAMES consecutive frames
+        confirmed_closed = (self._consec_closed >= self.EYE_CONFIRM_FRAMES)
+        confirmed_open   = (self._consec_open   >= self.EYE_CONFIRM_FRAMES)
+
+        # ── BLACKOUT: ignore all gestures for POST_TOGGLE_BLACKOUT after toggle ──
+        if gs == GestureState.BLACKOUT:
+            if now - self._blackout_start >= self.POST_TOGGLE_BLACKOUT:
+                self._blink_times.clear()
+                self._eye_confirmed_closed = False
+                self._eye_close_start      = None
+                self._consec_closed        = 0
+                self._consec_open          = 0
+                self.gesture_state = (
+                    GestureState.PAUSED if self.is_paused_flag else GestureState.NORMAL
+                )
+            return do_click
+
+        # ── PAUSE HOLD: start/stop timer using confirmed (debounced) state ──
+        # Using confirmed_closed means a 1-2 frame EAR spike does NOT reset the timer.
+        if confirmed_closed:
+            if self._pause_hold_start is None:
+                self._pause_hold_start = now
+            else:
+                hold_duration = now - self._pause_hold_start
+                cooldown_ok   = (now - self._last_toggle_time) >= self.PAUSE_TOGGLE_COOLDOWN
+                if hold_duration >= self.PAUSE_HOLD_DURATION and cooldown_ok:
+                    self.is_paused_flag    = not self.is_paused_flag
+                    self._last_toggle_time  = now
+                    self._pause_hold_start  = None
+                    self._blackout_start    = now
+                    self.gesture_state      = GestureState.BLACKOUT
+                    print(f"⏸️  Mouse {'PAUSED' if self.is_paused_flag else 'RESUMED'}")
+                    try:
+                        import winsound
+                        winsound.Beep(500 if self.is_paused_flag else 1200, 300)
+                    except Exception:
+                        pass
+                    return do_click
+        elif confirmed_open:
+            # Only reset pause hold timer once eyes are CONFIRMED open (not on a noisy frame)
+            self._pause_hold_start = None
+
+        # ── DOUBLE-BLINK: only in NORMAL state, using confirmed eye transitions ──
+        if self.gesture_state == GestureState.NORMAL:
+            # Rising edge: eyes confirmed closed and were NOT previously confirmed closed
+            if confirmed_closed and not self._eye_confirmed_closed:
+                self._eye_confirmed_closed = True
+                self._eye_close_start      = now
+
+            # Falling edge: eyes confirmed open and were previously confirmed closed
+            elif confirmed_open and self._eye_confirmed_closed:
+                self._eye_confirmed_closed = False
+                if self._eye_close_start is not None:
+                    duration              = now - self._eye_close_start
+                    self._eye_close_start = None
+
+                    if self.MIN_BLINK_DURATION <= duration <= self.MAX_BLINK_DURATION:
+                        self._blink_times.append(now)
+                        # Drop stale blinks outside the window
+                        self._blink_times = [
+                            t for t in self._blink_times
+                            if now - t <= self.DOUBLE_BLINK_WINDOW
+                        ]
+                        # Fire click on 2nd valid blink within the window
+                        if len(self._blink_times) >= 2:
+                            if now - self._last_click_time >= self.CLICK_COOLDOWN:
+                                do_click               = True
+                                self._last_click_time  = now
+                                self._blink_times.clear()
+
+        return do_click
+
+    # ────────────────────────────────────────────────────────
+    #  Camera Loop
+    # ────────────────────────────────────────────────────────
+    def _camera_loop(self):
+        cap = cv2.VideoCapture(0)
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH,  640)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+        cap.set(cv2.CAP_PROP_FPS, 30)
+        while self.running:
+            ret, frame = cap.read()
+            if not ret:
+                time.sleep(0.01)
+                continue
+            frame = cv2.flip(frame, 1)
+            with self.frame_lock:
+                self.latest_frame = frame
+        cap.release()
+
+    # ────────────────────────────────────────────────────────
+    #  AI Loop — Face + Gesture processing
+    # ────────────────────────────────────────────────────────
+    def _ai_loop(self):
+        face_mesh = mp.solutions.face_mesh.FaceMesh(
+            refine_landmarks         = True,
+            max_num_faces            = 1,
+            min_detection_confidence = 0.5,   # lower = less 'no face' flicker
+            min_tracking_confidence  = 0.5,
+        )
+        draw_spec_mesh = mp.solutions.drawing_utils.DrawingSpec(color=(0,255,0), thickness=1, circle_radius=0)
+        draw_spec_conn = mp.solutions.drawing_utils.DrawingSpec(color=(0,100,0), thickness=1)
+
+        # Local state for AI features
+        prev_nose        = None
+        seizure_hist     = []
+        face_absent_t    = None
+        mouth_open_t     = None
+        pain_t           = None
+
+        last_frame_id = None   # for deduplication — skip if same frame as last tick
 
         while self.running:
             frame = None
             with self.frame_lock:
                 if self.latest_frame is not None:
-                    frame = self.latest_frame.copy()
-            
+                    # Only process if the camera has delivered a new frame
+                    if id(self.latest_frame) != last_frame_id:
+                        frame = self.latest_frame.copy()
+                        last_frame_id = id(self.latest_frame)
             if frame is None:
-                time.sleep(0.01)
+                time.sleep(0.005)
                 continue
-                
-            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            results = face_mesh.process(rgb)
-            
-            status_text = "No face detected"
-            status_color = (0, 0, 255)
-            ai_enabled = is_ai_sos_enabled()
-            now = time.time()
-            
-            if not results.multi_face_landmarks:
-                if ai_enabled:
-                    if face_absence_start is None:
-                        face_absence_start = now
-                    elif now - face_absence_start > self.FALL_TIME_THRESHOLD:
-                        self.trigger_auto_sos("Patient Out of Bed / Possible Fall")
-                        face_absence_start = now
+
+            now  = time.time()
+            rgb  = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            res  = face_mesh.process(rgb)
+            ai   = is_ai_sos_enabled()
+
+            # ── Default status ──────────────────────────────
+            st_text  = "No face detected"
+            st_color = (0, 0, 255)
+
+            # ── Face absent → fall detection ─────────────────
+            if not res.multi_face_landmarks:
+                if ai:
+                    face_absent_t = face_absent_t or now
+                    absent = now - face_absent_t
+                    if absent > self.FALL_TIME_THRESHOLD:
+                        self._trigger_sos("Patient Out of Bed / Possible Fall")
+                        face_absent_t = now
+                    pct = min(absent / self.FALL_TIME_THRESHOLD * 100, 100)
+                    cv2.putText(frame, f"Face absent: {absent:.0f}s ({pct:.0f}% to SOS)",
+                                (10, 60), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 165, 255), 1)
             else:
-                face_absence_start = None
-                face = results.multi_face_landmarks[0]
-                lm = face.landmark
-                
-                mp_draw.draw_landmarks(
-                    frame, face, mp_face_mesh.FACEMESH_TESSELATION,
-                    mp_draw.DrawingSpec(color=(0, 255, 0), thickness=1, circle_radius=1),
-                    mp_draw.DrawingSpec(color=(0, 100, 0), thickness=1)
+                face_absent_t = None
+                face = res.multi_face_landmarks[0]
+                lm   = face.landmark
+
+                mp.solutions.drawing_utils.draw_landmarks(
+                    frame, face,
+                    mp.solutions.face_mesh.FACEMESH_TESSELATION,
+                    draw_spec_mesh, draw_spec_conn
                 )
 
                 nose = lm[1]
-                
-                if neutral_nose_x is None:
-                    if frame_count < calibration_frames:
-                        frame_count += 1
-                        status_text = f"Calibrating... {frame_count}/{calibration_frames}"
-                        status_color = (255, 165, 0)
-                    else:
-                        neutral_nose_x = nose.x
-                        neutral_nose_y = nose.y
-                        print("✅ Calibration complete! You can now use the controls.\n")
-                else:
-                    dx = nose.x - neutral_nose_x
-                    dy = nose.y - neutral_nose_y
 
+                # ── Head calibration phase ──────────────────
+                # EAR calibration and gesture FSM run during head-cal too,
+                # so gestures are available even before the cursor activates.
+                left_ear, right_ear = self._get_both_ear(lm)
+                self._update_ear_calibration(left_ear, right_ear)
+
+                if self.neutral_nose_x is None:
+                    self._head_cal_frames += 1
+                    st_text  = f"Calibrating... {self._head_cal_frames}/{self._head_cal_target} (keep head still)"
+                    st_color = (255, 165, 0)
+                    if self._head_cal_frames >= self._head_cal_target:
+                        self.neutral_nose_x = nose.x
+                        self.neutral_nose_y = nose.y
+                        print("\u2705 Head calibration done. Cursor active!")
+                    # Process eye gestures even during calibration (blink/pause still work)
+                    self._process_eye_gestures(left_ear, right_ear, now)
+                else:
+                    # ── Compute head movement ───────────────
+                    dx = nose.x - self.neutral_nose_x
+                    dy = nose.y - self.neutral_nose_y
                     if abs(dx) < self.HEAD_DEAD_ZONE: dx = 0
                     if abs(dy) < self.HEAD_DEAD_ZONE: dy = 0
 
-                    accel_x = 1.0 + (abs(dx) * self.ACCELERATION_FACTOR)
-                    accel_y = 1.0 + (abs(dy) * self.ACCELERATION_FACTOR)
+                    accel_x = 1.0 + abs(dx) * self.ACCELERATION_FACTOR
+                    accel_y = 1.0 + abs(dy) * self.ACCELERATION_FACTOR
+                    move_x  = max(-self.MAX_SPEED, min(self.MAX_SPEED, dx * self.BASE_HEAD_SENSITIVITY * accel_x))
+                    move_y  = max(-self.MAX_SPEED, min(self.MAX_SPEED, dy * self.BASE_HEAD_SENSITIVITY * accel_y))
 
-                    move_x = dx * self.BASE_HEAD_SENSITIVITY * accel_x
-                    move_y = dy * self.BASE_HEAD_SENSITIVITY * accel_y
+                    # ── Seizure detection ───────────────────
+                    if ai and prev_nose is not None:
+                        dist = math.hypot(nose.x - prev_nose[0], nose.y - prev_nose[1])
+                        seizure_hist.append((now, dist))
+                    seizure_hist = [(t, v) for t, v in seizure_hist if now - t <= self.SEIZURE_TIME_WINDOW]
+                    total_dist   = sum(v for _, v in seizure_hist)
+                    if ai and total_dist >= self.SEIZURE_DISTANCE_THRESH:
+                        self._trigger_sos("Seizure & Erratic Head Movement")
+                        seizure_hist.clear()
+                    prev_nose = (nose.x, nose.y)
 
-                    move_x = max(-self.MAX_SPEED, min(self.MAX_SPEED, move_x))
-                    move_y = max(-self.MAX_SPEED, min(self.MAX_SPEED, move_y))
+                    # ── Mouth / scroll detection ────────────
+                    mouth_ratio = self._get_mouth_ratio(lm)
+                    is_mouth_open    = mouth_ratio > self.MOUTH_OPEN_THRESHOLD
+                    is_choking_mouth = mouth_ratio > self.CHOKING_MOUTH_THRESHOLD
 
-                    mouth_top = lm[13]
-                    mouth_bottom = lm[14]
-                    mouth_ratio = self.get_mouth_aspect_ratio([(mouth_top.x, mouth_top.y), (mouth_bottom.x, mouth_bottom.y)])
+                    if ai and is_choking_mouth:
+                        mouth_open_t = mouth_open_t or now
+                        choke_dur    = now - mouth_open_t
+                        if choke_dur > self.CHOKING_TIME_THRESHOLD:
+                            self._trigger_sos("Respiratory Distress / Choking")
+                            mouth_open_t = now
+                        st_text  = f"CHOKING WARNING: {choke_dur:.1f}s"
+                        st_color = (0, 0, 255)
+                    elif not is_choking_mouth:
+                        mouth_open_t = None
 
-                    if ai_enabled:
-                        if prev_nose_x is not None:
-                            inst_dist = math.hypot(nose.x - prev_nose_x, nose.y - prev_nose_y)
-                            seizure_history.append((now, inst_dist))
-                            
-                        seizure_history[:] = [(t, v) for t, v in seizure_history if now - t <= self.SEIZURE_TIME_WINDOW]
-                        total_dist = sum(v for t, v in seizure_history)
-                        
-                        if total_dist >= self.SEIZURE_DISTANCE_THRESHOLD:
-                            self.trigger_auto_sos("Seizure & Erratic Head Movement")
-                            seizure_history.clear()
-                            total_dist = 0
-                            
-                        cv2.putText(frame, f"Seizure Activity: {total_dist:.1f}/{self.SEIZURE_DISTANCE_THRESHOLD}", (10, 150),
-                                    cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 165, 255), 2)
-
-                    prev_nose_x = nose.x
-                    prev_nose_y = nose.y
-
-                    is_mouth_open = mouth_ratio > self.MOUTH_OPEN_THRESHOLD
-                    is_choking_mouth_open = mouth_ratio > self.CHOKING_MOUTH_THRESHOLD
-                    
-                    if ai_enabled:
-                        if is_choking_mouth_open:
-                            if mouth_open_start is None:
-                                mouth_open_start = now
-                            elif now - mouth_open_start > self.CHOKING_TIME_THRESHOLD:
-                                self.trigger_auto_sos("Respiratory Distress / Choking")
-                                mouth_open_start = now
-                            status_text = f"CHOKING WARNING: {int(now - mouth_open_start)}s"
-                            status_color = (0, 0, 255)
-                        else:
-                            mouth_open_start = None
-
-                    left_top = lm[159]
-                    left_bottom = lm[145]
-                    left_ratio = self.get_eye_aspect_ratio([(left_top.x, left_top.y), (left_bottom.x, left_bottom.y)])
-
-                    right_top = lm[386]
-                    right_bottom = lm[374]
-                    right_ratio = self.get_eye_aspect_ratio([(right_top.x, right_top.y), (right_bottom.x, right_bottom.y)])
-
-                    both_eyes_closed = (left_ratio < self.EYE_BLINK_THRESHOLD and right_ratio < self.EYE_BLINK_THRESHOLD)
-                    
-                    if both_eyes_closed:
-                        if pause_gesture_start is None:
-                            pause_gesture_start = now
-                        elif now - pause_gesture_start > self.PAUSE_GESTURE_DURATION:
-                            is_paused = not is_paused
-                            print(f"⏸️ Mouse tracking {'PAUSED' if is_paused else 'RESUMED'}")
-                            pause_gesture_start = now + 1.0
-                            try:
-                                import winsound
-                                winsound.Beep(1000 if not is_paused else 500, 200)
-                            except: pass
+                    # ── EAR + gesture FSM ───────────────────
+                    # left_ear/right_ear already computed at top of face-detected block
+                    if not self.ear_calibrated:
+                        ear_st = f"EAR cal: {len(self._ear_cal_samples)}/{self.EAR_CAL_FRAMES}"
                     else:
-                        pause_gesture_start = None
+                        ear_st = f"Th:{self.ear_threshold:.3f}"
 
-                    do_click, blink_times, eyes_currently_closed, eye_close_start_time, last_click_time = \
-                        self.detect_double_blink(both_eyes_closed, now, blink_times, eyes_currently_closed, eye_close_start_time, last_click_time)
+                    both_eyes_closed = (left_ear < self.ear_threshold and right_ear < self.ear_threshold)
 
-                    target_dx_local = 0
-                    target_dy_local = 0
-                    target_scroll_local = 0
+                    # Run gesture FSM — returns whether a click should fire
+                    do_click = self._process_eye_gestures(left_ear, right_ear, now)
 
-                    if is_paused:
-                        status_text = "PAUSED (Close eyes for 2s to resume)"
-                        status_color = (128, 128, 128)
+                    is_paused = self.is_paused_flag
+                    gs        = self.gesture_state
+
+                    # ── Determine cursor / scroll targets ───
+                    target_dx     = 0.0
+                    target_dy_val = 0.0
+                    target_scroll = 0
+
+                    if is_paused or gs == GestureState.BLACKOUT:
+                        st_text  = "PAUSED  |  close eyes 2s to resume"
+                        st_color = (128, 128, 128)
                         do_click = False
+                    elif is_mouth_open:
+                        # Scroll mode: head Y controls direction, not cursor
+                        if abs(dy) > self.SCROLL_DEAD_ZONE:
+                            target_scroll = int(-dy * self.SCROLL_SPEED * 3)
+                        if not is_choking_mouth:
+                            st_text  = "SCROLL MODE  (open mouth + tilt head)"
+                            st_color = (255, 0, 255)
                     else:
-                        if is_mouth_open:
-                            if not is_choking_mouth_open:
-                                status_text = "SCROLL MODE"
-                                status_color = (255, 0, 255)
-                            if dy != 0:
-                                target_scroll_local = int(-dy * self.SCROLL_SPEED * 3)
+                        # Normal cursor mode
+                        target_dx     = move_x
+                        target_dy_val = move_y
+                        if do_click:
+                            st_text  = "CLICK!"
+                            st_color = (0, 255, 255)
+                        elif abs(move_x) > 0.1 or abs(move_y) > 0.1:
+                            st_text  = "Moving"
+                            st_color = (0, 255, 0)
                         else:
-                            target_dx_local = move_x
-                            target_dy_local = move_y
-                            if do_click:
-                                status_text = "CLICK!"
-                                status_color = (0, 255, 255)
-                            elif abs(move_x) > 0.1 or abs(move_y) > 0.1:
-                                status_text = "Moving cursor"
-                                status_color = (0, 255, 0)
-                            else:
-                                status_text = "Ready"
-                                status_color = (0, 255, 0)
+                            st_text  = "Ready"
+                            st_color = (0, 200, 0)
 
+                    # ── Push to shared state ─────────────────
                     with self.mouse_lock:
-                        self.target_dx = target_dx_local
-                        self.target_dy = target_dy_local
+                        self.target_dx     = target_dx
+                        self.target_dy     = target_dy_val
+                        self.is_paused_flag = is_paused or (gs == GestureState.BLACKOUT)
                         if do_click:
                             self.do_click = True
-                        if target_scroll_local != 0:
-                            self.target_scroll = target_scroll_local
+                        if target_scroll != 0:
+                            self.target_scroll = target_scroll
 
-                    blink_count = len(blink_times)
-                    if blink_count > 0:
-                        cv2.putText(frame, f"Blinks: {blink_count}/2", (10, 90),
-                                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 0), 2)
+                    # ── DeepFace emotion / pain SOS ─────────
+                    if HAS_DEEPFACE and ai:
+                        if self.emotion_queue.empty():
+                            try: self.emotion_queue.put_nowait(rgb)
+                            except queue.Full: pass
+                        cv2.putText(frame, f"Emotion: {self.current_emotion.upper()}",
+                                    (frame.shape[1] - 200, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0,255,255), 1)
+                        if self.current_emotion in ['fear', 'sad', 'angry']:
+                            pain_t = pain_t or now
+                            if now - pain_t > self.PAIN_TIME_THRESHOLD:
+                                self._trigger_sos(f"Facial Distress: {self.current_emotion.upper()}")
+                                pain_t = now
+                        else:
+                            pain_t = None
 
-                    cv2.putText(frame, f"L: {left_ratio:.4f} R: {right_ratio:.4f}", (10, 60),
-                                cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
+                    # ── HUD overlays ─────────────────────────
+                    # EAR values row (raw_closed = instant reading, confirmed = debounced)
+                    raw_closed_now = (left_ear < self.ear_threshold and right_ear < self.ear_threshold)
+                    ear_color = (0, 0, 255) if self._eye_confirmed_closed else (200, 200, 200)
+                    cv2.putText(frame,
+                                f"L-EAR:{left_ear:.3f}  R-EAR:{right_ear:.3f}  {ear_st}  [{self._consec_closed}f]",
+                                (10, 60), cv2.FONT_HERSHEY_SIMPLEX, 0.45, ear_color, 1)
 
-                    eye_status = "CLOSED" if both_eyes_closed else "OPEN"
-                    cv2.putText(frame, f"Eyes: {eye_status}", (10, 120),
-                                cv2.FONT_HERSHEY_SIMPLEX, 0.6,
-                                (0, 0, 255) if both_eyes_closed else (0, 255, 0), 2)
+                    # Mouth ratio (helps tune threshold)
+                    m_color = (255, 0, 255) if is_mouth_open else (200, 200, 200)
+                    cv2.putText(frame,
+                                f"Mouth:{mouth_ratio:.4f} (th:{self.MOUTH_OPEN_THRESHOLD:.3f})",
+                                (10, 165), cv2.FONT_HERSHEY_SIMPLEX, 0.45, m_color, 1)
 
-            if HAS_DEEPFACE and ai_enabled and results.multi_face_landmarks:
-                if self.emotion_queue.empty():
-                    try: self.emotion_queue.put_nowait(rgb)
-                    except queue.Full: pass
-                
-                cv2.putText(frame, f"Emotion: {self.current_emotion.upper()}", (frame.shape[1] - 180, 40),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
-                            
-                bad_emotions = ['fear', 'sad', 'angry']
-                if self.current_emotion in bad_emotions:
-                    if pain_start is None:
-                        pain_start = now
-                    elif now - pain_start > self.PAIN_TIME_THRESHOLD:
-                        self.trigger_auto_sos(f"Facial Distress Detected: {self.current_emotion.upper()}")
-                        pain_start = now
-                else:
-                    pain_start = None
+                    # Eye state (use raw for display, confirmed for action)
+                    cv2.putText(frame, "Eyes: CLOSED" if raw_closed_now else "Eyes: open",
+                                (10, 85), cv2.FONT_HERSHEY_SIMPLEX, 0.55,
+                                (0, 0, 255) if self._eye_confirmed_closed else (0, 200, 0), 2)
 
-            cv2.putText(frame, status_text, (10, 30),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.8, status_color, 2)
-                        
-            cv2.putText(frame, f"AI Auto-SOS: {'ON' if is_ai_sos_enabled() else 'OFF'}", (frame.shape[1] - 180, 20),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0) if is_ai_sos_enabled() else (0, 0, 255), 1)
+                    # Blink counter
+                    if len(self._blink_times) > 0:
+                        cv2.putText(frame, f"Blinks: {len(self._blink_times)}/2  (double-blink to click)",
+                                    (10, 110), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 0), 1)
 
-            cv2.putText(frame, "ESC to exit | Blink both eyes 2x fast to click",
-                        (10, frame.shape[0] - 10),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
+                    # Pause hold progress bar (show as soon as raw eye is closed)
+                    if raw_closed_now and self._pause_hold_start is not None:
+                        held     = now - self._pause_hold_start
+                        progress = min(held / self.PAUSE_HOLD_DURATION, 1.0)
+                        bw       = frame.shape[1] - 20
+                        by       = frame.shape[0] - 10
+                        cv2.rectangle(frame, (10, by - 8), (10 + bw, by), (40, 40, 40), -1)
+                        bar_col  = (0, 100, 255) if is_paused else (0, 220, 0)
+                        cv2.rectangle(frame, (10, by - 8), (10 + int(progress * bw), by), bar_col, -1)
+                        action   = "resume" if is_paused else "pause"
+                        cv2.putText(frame, f"Hold to {action}: {held:.1f}/{self.PAUSE_HOLD_DURATION}s",
+                                    (10, by - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.52, bar_col, 2)
+
+                    # PAUSED banner
+                    if is_paused or gs == GestureState.BLACKOUT:
+                        ov = frame.copy()
+                        cv2.rectangle(ov, (0, 0), (frame.shape[1], 54), (20, 20, 180), -1)
+                        cv2.addWeighted(ov, 0.65, frame, 0.35, 0, frame)
+                        cv2.putText(frame, "MOUSE PAUSED  |  Close eyes 2s to resume",
+                                    (8, 37), cv2.FONT_HERSHEY_SIMPLEX, 0.62, (255, 255, 255), 2)
+
+                    # Seizure progress
+                    if ai:
+                        cv2.putText(frame, f"Motion:{total_dist:.2f}/{self.SEIZURE_DISTANCE_THRESH}",
+                                    (10, 140), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (0, 165, 255), 1)
+
+            # ── Main status line (always rendered) ─────────
+            cv2.putText(frame, st_text, (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.8, st_color, 2)
+            cv2.putText(frame, f"AI-SOS: {'ON' if ai else 'OFF'}",
+                        (frame.shape[1] - 120, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.45,
+                        (0, 200, 0) if ai else (0, 0, 200), 1)
+            cv2.putText(frame, "ESC: exit  |  Double-blink: click  |  Mouth open + tilt: scroll",
+                        (10, frame.shape[0] - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (180, 180, 180), 1)
 
             with self.frame_lock:
                 self.display_frame = frame
 
-    def mouse_loop(self):
-        smooth_x = 0
-        smooth_y = 0
-        fps_target = 60
-        sleep_duration = 1.0 / fps_target
-        
+    # ────────────────────────────────────────────────────────
+    #  Mouse Loop — 60 Hz smoothed cursor movement
+    # ────────────────────────────────────────────────────────
+    def _mouse_loop(self):
+        smooth_x = 0.0
+        smooth_y = 0.0
+        target_fps    = 60
+        frame_time    = 1.0 / target_fps
+
         while self.running:
-            start_t = time.time()
-            
+            t0 = time.time()
+
             with self.mouse_lock:
-                tx = self.target_dx
-                ty = self.target_dy
-                do_click = self.do_click
-                scroll = self.target_scroll
-                self.do_click = False
+                tx          = self.target_dx
+                ty          = self.target_dy
+                do_click    = self.do_click
+                scroll      = self.target_scroll
+                is_paused   = self.is_paused_flag
+                self.do_click      = False
                 self.target_scroll = 0
-            
-            smooth_x = smooth_x * (1 - self.SMOOTHING_FACTOR) + tx * self.SMOOTHING_FACTOR
-            smooth_y = smooth_y * (1 - self.SMOOTHING_FACTOR) + ty * self.SMOOTHING_FACTOR
-            
-            if abs(smooth_x) > 0.1 or abs(smooth_y) > 0.1:
-                curr_x, curr_y = pyautogui.position()
-                new_x = curr_x + int(smooth_x)
-                new_y = curr_y + int(smooth_y)
-                safe_move(new_x, new_y, self.screen_w, self.screen_h)
 
-            if do_click:
-                pyautogui.click()
-                
-            if scroll != 0:
-                pyautogui.scroll(scroll)
-                
-            elapsed = time.time() - start_t
-            if elapsed < sleep_duration:
-                time.sleep(sleep_duration - elapsed)
+            if is_paused:
+                # Instantly stop any cursor drift
+                smooth_x = 0.0
+                smooth_y = 0.0
+            else:
+                smooth_x = smooth_x * (1 - self.SMOOTHING_FACTOR) + tx * self.SMOOTHING_FACTOR
+                smooth_y = smooth_y * (1 - self.SMOOTHING_FACTOR) + ty * self.SMOOTHING_FACTOR
 
+                if abs(smooth_x) > 0.1 or abs(smooth_y) > 0.1:
+                    cx, cy = pyautogui.position()
+                    safe_move(cx + int(smooth_x), cy + int(smooth_y), self.screen_w, self.screen_h)
+
+                if do_click:
+                    pyautogui.click()
+
+                if scroll != 0:
+                    pyautogui.scroll(scroll)
+
+            elapsed = time.time() - t0
+            if elapsed < frame_time:
+                time.sleep(frame_time - elapsed)
+
+    # ────────────────────────────────────────────────────────
+    #  Auto-SOS trigger (rate-limited)
+    # ────────────────────────────────────────────────────────
+    def _trigger_sos(self, reason: str):
+        now = time.time()
+        if now - self.last_auto_sos_time < self.SOS_COOLDOWN:
+            return
+        self.last_auto_sos_time = now
+        print(f"\n🚨 AI AUTO-SOS: {reason}")
+        def _post():
+            try:
+                requests.post(SOS_URL, data={'pid': PATIENT_ID, 'reason': reason}, timeout=5)
+                import winsound
+                winsound.PlaySound("SystemAsterisk", winsound.SND_ALIAS | winsound.SND_ASYNC)
+            except Exception as e:
+                print(f"SOS post failed: {e}")
+        threading.Thread(target=_post, daemon=True).start()
+
+    # ────────────────────────────────────────────────────────
+    #  Emotion Worker (DeepFace, runs in background thread)
+    # ────────────────────────────────────────────────────────
+    def _emotion_worker(self):
+        while self.running:
+            try:
+                frame = self.emotion_queue.get(timeout=1)
+                res = DeepFace.analyze(frame, actions=['emotion'],
+                                       enforce_detection=False, silent=True)
+                self.current_emotion = (res[0] if isinstance(res, list) else res).get(
+                    'dominant_emotion', 'neutral')
+            except (queue.Empty, Exception):
+                pass
+
+    # ────────────────────────────────────────────────────────
+    #  WebRTC Signaling Loop
+    # ────────────────────────────────────────────────────────
+    def _start_webrtc(self):
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        loop.run_until_complete(self._webrtc_loop())
+
+    async def _webrtc_loop(self):
+        pc           = None
+        retry_delay  = 3
+        while self.running:
+            try:
+                async with websockets.connect(WS_URL) as ws:
+                    retry_delay = 3
+                    print(f"📡 WebRTC Node Connected: {WS_URL}")
+                    async for raw in ws:
+                        data    = json.loads(raw)
+                        src     = data.get('source_caretaker')
+                        payload = data.get('payload', {})
+                        ptype   = payload.get('type')
+
+                        if ptype == 'offer':
+                            if pc:
+                                await pc.close()
+                            pc = RTCPeerConnection()
+                            pc.addTrack(CustomVideoTrack(self))
+
+                            @pc.on("icecandidate")
+                            async def on_ice(c):
+                                if c:
+                                    await ws.send(json.dumps({
+                                        "type": "webrtc_signal",
+                                        "target_caretaker_channel": src,
+                                        "payload": {
+                                            "type": "candidate",
+                                            "sdpMid": c.sdpMid,
+                                            "sdpMLineIndex": c.sdpMLineIndex,
+                                            "candidate": c.candidate,
+                                        }
+                                    }))
+
+                            await pc.setRemoteDescription(
+                                RTCSessionDescription(sdp=payload['sdp'], type='offer'))
+                            ans = await pc.createAnswer()
+                            await pc.setLocalDescription(ans)
+                            await ws.send(json.dumps({
+                                "type": "webrtc_signal",
+                                "target_caretaker_channel": src,
+                                "payload": {"type": "answer", "sdp": pc.localDescription.sdp}
+                            }))
+                            print("🎥 WebRTC Answer sent. Streaming.")
+
+                        elif ptype == 'candidate' and pc:
+                            try:
+                                cs = payload.get('candidate', '')
+                                if cs.startswith('candidate:'):
+                                    cs = cs[10:]
+                                cand = candidate_from_sdp(cs)
+                                cand.sdpMid        = payload.get('sdpMid')
+                                cand.sdpMLineIndex = payload.get('sdpMLineIndex')
+                                await pc.addIceCandidate(cand)
+                            except Exception as ce:
+                                print(f"ICE error (ignored): {ce}")
+
+                        elif ptype == 'stop' and pc:
+                            await pc.close()
+                            pc = None
+                            print("🛑 WebRTC stopped by caretaker.")
+
+            except Exception as e:
+                print(f"⚠️  WebRTC error: {e}. Retry in {retry_delay}s")
+                await asyncio.sleep(retry_delay)
+                retry_delay = min(retry_delay * 2, 60)
+
+    # ────────────────────────────────────────────────────────
+    #  Main Entry Point
+    # ────────────────────────────────────────────────────────
     def main_loop(self):
-        self.camera_thread.start()
-        self.ai_thread.start()
-        self.mouse_thread.start()
-        self.webrtc_thread.start()
-        
-        print("\n⏳ Calibrating... Keep your head straight!\n")
-        
+        self._cam_thread.start()
+        self._ai_thread.start()
+        self._mouse_thread.start()
+        self._webrtc_thread.start()
+
+        print("\n⏳ Calibrating... Keep head straight and eyes naturally open.\n")
+
         window_created = False
         while self.running:
             df = None
             with self.frame_lock:
                 df = self.display_frame
-                
             if df is not None:
                 if not window_created:
                     cv2.namedWindow("Assistive Face Mouse Control")
                     window_created = True
                 cv2.imshow("Assistive Face Mouse Control", df)
-                
+
             key = cv2.waitKey(1) & 0xFF
-            if key == 27:
-                self.running = False
+            if key == 27:   # ESC
                 break
-                
+
             if window_created:
                 try:
                     if cv2.getWindowProperty("Assistive Face Mouse Control", cv2.WND_PROP_VISIBLE) < 1:
-                        self.running = False
                         break
                 except cv2.error:
                     pass
-                
+
         self.running = False
         cv2.destroyAllWindows()
-        print("\n👋 Face mouse control stopped.")
+        print("\n👋 Face Mouse Control stopped.")
 
+
+# ════════════════════════════════════════════════════════════
+#  Entry point
+# ════════════════════════════════════════════════════════════
 if __name__ == "__main__":
-    print("🎮 Assistive Face Mouse Control (Multi-threaded AI)")
-    print("=" * 50)
-    print("Controls:")
-    print("  • Tilt head to move cursor")
-    print("  • BLINK BOTH EYES TWICE QUICKLY to CLICK")
-    print("  • Open MOUTH + tilt head to SCROLL")
-    print("  • Press ESC to exit")
-    print("=" * 50)
+    print("🎮 Assistive Face Mouse Control  (Patient ID:", PATIENT_ID, ")")
+    print("=" * 60)
+    print("  • Tilt head          → move cursor")
+    print("  • Double-blink       → left click")
+    print("  • Mouth open + tilt  → scroll")
+    print("  • Hold eyes closed ≥ 2s → pause / resume mouse")
+    print("  • ESC                → exit")
+    print("=" * 60)
     try:
-        tracker = FaceMouseTracker()
-        tracker.main_loop()
+        t = FaceMouseTracker()
+        t.main_loop()
     except KeyboardInterrupt:
-        print("\n⚠️ Interrupted")
-        tracker.running = False
+        print("\n⚠️  Interrupted")
+        t.running = False
         cv2.destroyAllWindows()
-    except Exception as e:
-        print(f"\n❌ Error: {e}")
+    except Exception as ex:
+        print(f"\n❌ Error: {ex}")
+        import traceback
+        traceback.print_exc()
+'''
