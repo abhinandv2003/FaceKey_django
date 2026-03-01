@@ -9,17 +9,16 @@ import atexit
 from io import BytesIO
 from PIL import Image
 from datetime import datetime
+from config import get_server_url, get_mode, save_localhost, save_cloud
 
 # -----------------------------
-# CONFIG
+# CONFIG  (URLs resolved at runtime from config.py)
 # -----------------------------
-BASE_URL = "http://127.0.0.1:8000/myapp"
-LOGIN_URL = f"{BASE_URL}/FlutterLogin/"
-PATIENTS_URL = f"{BASE_URL}/ViewPatients/"
-PROFILE_URL = f"{BASE_URL}/ViewProfile/"
-REQUESTS_URL = f"{BASE_URL}/ViewPatientRequest/"
+def _base_url():
+    return get_server_url() + "/myapp"
 
-DJANGO_SERVER_URL = "http://127.0.0.1:8000"
+def _django_url():
+    return get_server_url()
 
 ctk.set_appearance_mode("dark")
 ctk.set_default_color_theme("blue")
@@ -82,7 +81,7 @@ def load_image_from_url(url_path, size=(100, 100)):
     if not url_path:
         return None
     if not url_path.startswith("http"):
-        url_path = f"{DJANGO_SERVER_URL}{url_path}"
+        url_path = f"{_django_url()}{url_path}"
     try:
         response = requests.get(url_path, timeout=5)
         response.raise_for_status()
@@ -146,6 +145,138 @@ class CaretakerLauncherApp(ctk.CTk):
 
 
 # ─────────────────────────────────────────────────────────
+#  SERVER SETTINGS PANEL
+# ─────────────────────────────────────────────────────────
+class ServerSettingsPanel(ctk.CTkToplevel):
+    """Modal dialog to switch between Localhost and Cloud server."""
+
+    def __init__(self, master):
+        super().__init__(master)
+        self.title("Server Settings")
+        self.resizable(False, False)
+        self.grab_set()          # modal
+        self.configure(fg_color=CARD_BG)
+        self.geometry("420x300")
+
+        # Center over parent
+        self.update_idletasks()
+        px = master.winfo_rootx() + (master.winfo_width()  - 420) // 2
+        py = master.winfo_rooty() + (master.winfo_height() - 300) // 2
+        self.geometry(f"+{px}+{py}")
+
+        inner = ctk.CTkFrame(self, fg_color="transparent")
+        inner.pack(fill=tk.BOTH, expand=True, padx=28, pady=24)
+
+        ctk.CTkLabel(inner, text="⚙  Server Connection",
+                     font=ctk.CTkFont(size=17, weight="bold"),
+                     text_color=TEXT_COLOR).pack(anchor="w", pady=(0, 6))
+        ctk.CTkLabel(inner, text="Choose where the FaceKey backend is running.",
+                     font=ctk.CTkFont(size=12), text_color=SECONDARY_TEXT).pack(anchor="w", pady=(0, 18))
+
+        # ── Mode toggle buttons ──────────────────────
+        btn_row = ctk.CTkFrame(inner, fg_color="transparent")
+        btn_row.pack(fill=tk.X, pady=(0, 14))
+
+        self._mode = tk.StringVar(value=get_mode())
+
+        self._btn_local = ctk.CTkButton(
+            btn_row, text="🏠  Localhost",
+            font=ctk.CTkFont(size=13, weight="bold"),
+            height=40, corner_radius=8, width=170,
+            command=lambda: self._set_mode("localhost"))
+        self._btn_local.pack(side=tk.LEFT, padx=(0, 10))
+
+        self._btn_cloud = ctk.CTkButton(
+            btn_row, text="☁  Cloud / Hosted",
+            font=ctk.CTkFont(size=13, weight="bold"),
+            height=40, corner_radius=8, width=170,
+            command=lambda: self._set_mode("cloud"))
+        self._btn_cloud.pack(side=tk.LEFT)
+
+        # ── URL field (only shown in cloud mode) ─────
+        self._url_frame = ctk.CTkFrame(inner, fg_color="transparent")
+        ctk.CTkLabel(self._url_frame, text="Server URL",
+                     font=ctk.CTkFont(size=12), text_color=SECONDARY_TEXT).pack(anchor="w")
+        url_row = ctk.CTkFrame(self._url_frame, fg_color="transparent")
+        url_row.pack(fill=tk.X, pady=(4, 0))
+        self._url_entry = ctk.CTkEntry(
+            url_row, font=ctk.CTkFont(size=13),
+            height=38, corner_radius=8, width=240,
+            border_color=ACCENT_COLOR, border_width=1,
+            placeholder_text="https://yourapp.com")
+        self._url_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 8))
+
+        self._test_btn = ctk.CTkButton(
+            url_row, text="Test",
+            font=ctk.CTkFont(size=12), height=38, width=68, corner_radius=8,
+            fg_color=CARD_BG2, hover_color="#1e3a5f",
+            command=self._test_connection)
+        self._test_btn.pack(side=tk.LEFT)
+
+        self._status_lbl = ctk.CTkLabel(
+            self._url_frame, text="",
+            font=ctk.CTkFont(size=11), text_color=SECONDARY_TEXT)
+        self._status_lbl.pack(anchor="w", pady=(4, 0))
+
+        # ── Save button ──────────────────────────────
+        ctk.CTkButton(inner, text="Save",
+                      font=ctk.CTkFont(size=14, weight="bold"),
+                      height=40, corner_radius=8,
+                      fg_color=ACCENT_COLOR, hover_color=ACCENT_HOVER,
+                      command=self._save).pack(fill=tk.X, pady=(14, 0))
+
+        # Populate saved cloud URL if any
+        from config import _load
+        cfg = _load()
+        if cfg.get("server_url"):
+            self._url_entry.insert(0, cfg["server_url"])
+
+        # Apply initial mode styling
+        self._set_mode(get_mode())
+
+    def _set_mode(self, mode: str):
+        self._mode.set(mode)
+        if mode == "localhost":
+            self._btn_local.configure(fg_color=ACCENT_COLOR, hover_color=ACCENT_HOVER)
+            self._btn_cloud.configure(fg_color=CARD_BG2, hover_color="#1e3a5f")
+            self._url_frame.pack_forget()
+        else:
+            self._btn_cloud.configure(fg_color="#7c3aed", hover_color="#6d28d9")
+            self._btn_local.configure(fg_color=CARD_BG2, hover_color="#1e3a5f")
+            self._url_frame.pack(fill=tk.X, pady=(0, 0))
+
+    def _test_connection(self):
+        url = self._url_entry.get().strip().rstrip("/")
+        if not url:
+            self._status_lbl.configure(text="⚠  Enter a URL first.", text_color=WARNING_COLOR)
+            return
+        self._test_btn.configure(state="disabled", text="…")
+        self._status_lbl.configure(text="Testing…", text_color=SECONDARY_TEXT)
+        def _run():
+            try:
+                r = requests.get(url, timeout=5)
+                self.after(0, lambda: self._status_lbl.configure(
+                    text=f"✅  Connected  (HTTP {r.status_code})", text_color=SUCCESS_COLOR))
+            except Exception as e:
+                self.after(0, lambda: self._status_lbl.configure(
+                    text=f"❌  {e}", text_color=DANGER_COLOR))
+            self.after(0, lambda: self._test_btn.configure(state="normal", text="Test"))
+        threading.Thread(target=_run, daemon=True).start()
+
+    def _save(self):
+        mode = self._mode.get()
+        if mode == "localhost":
+            save_localhost()
+        else:
+            url = self._url_entry.get().strip().rstrip("/")
+            if not url:
+                messagebox.showwarning("Missing URL", "Please enter a server URL.", parent=self)
+                return
+            save_cloud(url)
+        self.destroy()
+
+
+# ─────────────────────────────────────────────────────────
 #  LOGIN SCREEN
 # ─────────────────────────────────────────────────────────
 class LoginScreen(ctk.CTkFrame):
@@ -163,13 +294,24 @@ class LoginScreen(ctk.CTkFrame):
         inner = ctk.CTkFrame(card, fg_color="transparent")
         inner.pack(padx=50, pady=50)
 
-        # Icon + Title
+        # ── Header row: title + gear button ──────────
         title_row = ctk.CTkFrame(inner, fg_color="transparent")
-        title_row.pack(pady=(0, 8))
-        ctk.CTkLabel(title_row, text="⚕", font=ctk.CTkFont(size=36)).pack(side=tk.LEFT, padx=(0,10))
-        ctk.CTkLabel(title_row, text="Caretaker Hub",
+        title_row.pack(fill=tk.X, pady=(0, 8))
+
+        left_title = ctk.CTkFrame(title_row, fg_color="transparent")
+        left_title.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        ctk.CTkLabel(left_title, text="⚕", font=ctk.CTkFont(size=36)).pack(side=tk.LEFT, padx=(0, 10))
+        ctk.CTkLabel(left_title, text="Caretaker Hub",
                      font=ctk.CTkFont(size=26, weight="bold"),
                      text_color=TEXT_COLOR).pack(side=tk.LEFT)
+
+        # Gear / settings button
+        ctk.CTkButton(title_row, text="⚙",
+                      font=ctk.CTkFont(size=18),
+                      width=36, height=36, corner_radius=8,
+                      fg_color="transparent", hover_color=CARD_BG2,
+                      text_color=SECONDARY_TEXT,
+                      command=lambda: ServerSettingsPanel(self.master)).pack(side=tk.RIGHT)
 
         ctk.CTkLabel(inner, text="Professional Healthcare Console",
                      font=ctk.CTkFont(size=13), text_color=SECONDARY_TEXT).pack(pady=(0, 30))
@@ -209,7 +351,8 @@ class LoginScreen(ctk.CTkFrame):
 
     def _do_login_bg(self, username, password):
         try:
-            res = requests.post(LOGIN_URL, data={"username": username, "password": password}, timeout=6)
+            login_url = _base_url() + "/FlutterLogin/"
+            res = requests.post(login_url, data={"username": username, "password": password}, timeout=6)
             data = res.json()
             if "status" not in data:
                 self.after(0, lambda: (
@@ -232,7 +375,7 @@ class LoginScreen(ctk.CTkFrame):
 
     def _fetch_profile(self):
         try:
-            res = requests.post(PROFILE_URL, data={"lid": session.lid}, timeout=5)
+            res = requests.post(_base_url() + "/ViewProfile/", data={"lid": session.lid}, timeout=5)
             data = res.json()
             if data.get("status") == "ok":
                 profile = data.get("data", {})
@@ -314,7 +457,7 @@ class PatientSelectionScreen(ctk.CTkFrame):
 
     def _fetch_patients(self):
         try:
-            res = requests.post(PATIENTS_URL, data={"lid": session.lid}, timeout=6)
+            res = requests.post(_base_url() + "/ViewPatients/", data={"lid": session.lid}, timeout=6)
             data = res.json()
             self.after(0, lambda: self._render(data))
         except Exception as e:
@@ -546,7 +689,7 @@ class DashboardScreen(ctk.CTkFrame):
 
     def _fetch_requests(self):
         try:
-            res = requests.post(REQUESTS_URL, data={"lid": session.lid}, timeout=6)
+            res = requests.post(_base_url() + "/ViewPatientRequest/", data={"lid": session.lid}, timeout=6)
             data = res.json()
             if data.get("status") == "ok":
                 # Filter to only this patient

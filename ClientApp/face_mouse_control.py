@@ -33,6 +33,7 @@ import numpy as np
 from aiortc import RTCPeerConnection, RTCSessionDescription, VideoStreamTrack
 from aiortc.sdp import candidate_from_sdp
 from av import VideoFrame
+from config import get_server_url, get_ws_url_base
 
 os.environ['TF_CPP_MIN_LOG_LEVEL'] = '3'
 warnings.filterwarnings('ignore')
@@ -49,9 +50,10 @@ except ImportError:
 
 PATIENT_ID = int(sys.argv[1]) if len(sys.argv) > 1 else 1
 
-SOSERVER_IP = "http://127.0.0.1:8000"
+# Resolved once at startup from config.py
+SOSERVER_IP = get_server_url()
 SOS_URL     = f"{SOSERVER_IP}/myapp/TriggerSOS/"
-WS_URL      = f"ws://127.0.0.1:8000/ws/node/{PATIENT_ID}/"
+WS_URL      = f"{get_ws_url_base()}/ws/node/{PATIENT_ID}/"
 
 CONFIG_PATH   = os.path.join(os.path.dirname(__file__), "ai_sos_config.json")
 _sos_cache    = {'enabled': True, 'mtime': 0}
@@ -142,7 +144,7 @@ class FaceMouseTracker:
         self.last_click_time = 0
 
         self.is_paused = False
-        
+
         # Shared targets for mouse loop
         self.target_dx = 0.0
         self.target_dy = 0.0
@@ -351,23 +353,23 @@ class FaceMouseTracker:
                     # 4. Scroll vs Cursor
                     mouth_gap = self._get_mouth_ratio(lm)
                     is_scrolling = (mouth_gap > self.MOUTH_OPEN_THRESH)
-                    
+
                     target_sx, target_sy, target_sc = 0.0, 0.0, 0
-                    
+
                     if self.is_paused:
                         st_text = "PAUSED (Close eyes 2s to resume)"
-                        st_color = (128,128,128)
+                        st_color = (128, 128, 128)
                         local_click = False
                     elif is_scrolling:
                         if abs(dy) > self.SCROLL_DEAD_ZONE:
                             target_sc = int(-dy * self.SCROLL_SPEED * 3)
                         st_text = "SCROLL MODE"
-                        st_color = (255,0,255)
+                        st_color = (255, 0, 255)
                     else:
                         target_sx, target_sy = move_x, move_y
-                        if local_click: st_text, st_color = "CLICK!", (0,255,255)
-                        elif abs(move_x)>0.1 or abs(move_y)>0.1: st_text, st_color = "Moving", (0,255,0)
-                        else: st_text, st_color = "Ready", (0,200,0)
+                        if local_click: st_text, st_color = "CLICK!", (0, 255, 255)
+                        elif abs(move_x) > 0.1 or abs(move_y) > 0.1: st_text, st_color = "Moving", (0, 255, 0)
+                        else: st_text, st_color = "Ready", (0, 200, 0)
 
                     with self.mouse_lock:
                         self.target_dx = target_sx

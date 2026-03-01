@@ -21,6 +21,7 @@ import json
 import os
 import tempfile
 import threading
+from config import get_server_url
 
 ctk.set_appearance_mode("dark")
 ctk.set_default_color_theme("blue")
@@ -28,10 +29,12 @@ ctk.set_default_color_theme("blue")
 # ─────────────────────────────────────────────────────────
 #  CONFIG
 # ─────────────────────────────────────────────────────────
-SEND_URL         = "http://127.0.0.1:8000/myapp/PatientRequestDetect/"
-FREQ_URL         = "http://127.0.0.1:8000/myapp/PatientFrequentRequests/"
-SOS_URL          = "http://127.0.0.1:8000/myapp/TriggerSOS/"
-CHECK_SOS_ACK_URL= "http://127.0.0.1:8000/myapp/CheckSOSAck/"
+# Resolved once at startup (config won't change while app is running)
+_SERVER           = get_server_url() + "/myapp"
+SEND_URL          = _SERVER + "/PatientRequestDetect/"
+FREQ_URL          = _SERVER + "/PatientFrequentRequests/"
+SOS_URL           = _SERVER + "/TriggerSOS/"
+CHECK_SOS_ACK_URL = _SERVER + "/CheckSOSAck/"
 
 CONFIG_PATH = os.path.join(os.path.dirname(__file__), "ai_sos_config.json")
 
@@ -349,7 +352,7 @@ def key_press(char):
         w.insert(tk.INSERT, char)
     elif isinstance(w, tk.Text):
         w.insert(tk.INSERT, char)
-    w.see(tk.INSERT)
+        w.see(tk.INSERT)   # only tk.Text has .see()
 
 def backspace():
     w = get_focused_widget()
@@ -508,32 +511,32 @@ ctk.CTkLabel(kb_inner, text="On-Screen Keyboard",
 kb_frame = ctk.CTkFrame(kb_inner, fg_color="transparent")
 kb_frame.pack()
 
-KEY_W = S(46)
-KEY_H = S(42)
+KEY_W = S(58)   # was S(46) — wider for easier gaze targeting
+KEY_H = S(52)   # was S(42) — taller for easier gaze targeting
 
 for row in [["Q","W","E","R","T","Y","U","I","O","P"],
             ["A","S","D","F","G","H","J","K","L"],
             ["Z","X","C","V","B","N","M"]]:
     row_f = ctk.CTkFrame(kb_frame, fg_color="transparent")
-    row_f.pack(pady=S(2))
+    row_f.pack(pady=S(3))
     for k in row:
         ctk.CTkButton(row_f, text=k, width=KEY_W, height=KEY_H,
-                      font=ctk.CTkFont(size=S(14), weight="bold"),
+                      font=ctk.CTkFont(size=S(18), weight="bold"),
                       fg_color="#334155", corner_radius=7,
-                      command=lambda ch=k: key_press(ch.lower())).pack(side=tk.LEFT, padx=S(2))
+                      command=lambda ch=k: key_press(ch.lower())).pack(side=tk.LEFT, padx=S(3))
 
 sp_row = ctk.CTkFrame(kb_frame, fg_color="transparent")
-sp_row.pack(pady=S(2))
-ctk.CTkButton(sp_row, text="SPACE", width=S(280), height=KEY_H,
-              font=ctk.CTkFont(size=S(14), weight="bold"),
+sp_row.pack(pady=S(3))
+ctk.CTkButton(sp_row, text="SPACE", width=S(340), height=KEY_H,
+              font=ctk.CTkFont(size=S(16), weight="bold"),
               fg_color="#334155", corner_radius=7,
-              command=lambda: key_press(" ")).pack(side=tk.LEFT, padx=S(2))
-ctk.CTkButton(sp_row, text="⌫", width=S(65), height=KEY_H,
-              font=ctk.CTkFont(size=S(14), weight="bold"),
+              command=lambda: key_press(" ")).pack(side=tk.LEFT, padx=S(3))
+ctk.CTkButton(sp_row, text="⌫", width=S(80), height=KEY_H,
+              font=ctk.CTkFont(size=S(16), weight="bold"),
               fg_color=WARNING_COLOR, hover_color="#d97706", corner_radius=7,
-              command=backspace).pack(side=tk.LEFT, padx=S(2))
-ctk.CTkButton(sp_row, text="CLEAR", width=S(80), height=KEY_H,
-              font=ctk.CTkFont(size=S(13), weight="bold"),
+              command=backspace).pack(side=tk.LEFT, padx=S(3))
+ctk.CTkButton(sp_row, text="CLEAR", width=S(100), height=KEY_H,
+              font=ctk.CTkFont(size=S(15), weight="bold"),
               fg_color=DANGER_COLOR, hover_color="#dc2626", corner_radius=7,
               command=clear_text).pack(side=tk.LEFT, padx=S(2))
 
