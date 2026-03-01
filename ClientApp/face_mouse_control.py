@@ -1,11 +1,11 @@
-"""
-Assistive Face Mouse Control — Fresh Rewrite
+﻿"""
+Assistive Face Mouse Control â€” Fresh Rewrite
 =======================================================
 Simplified Architecture:
-  1. camera_loop  → 30fps capture
-  2. ai_loop      → MediaPipe tracking, Simple Gesture Logic
-  3. mouse_loop   → 60fps smoothed cursor movement
-  4. webrtc_loop  → WebRTC streaming
+  1. camera_loop  â†’ 30fps capture
+  2. ai_loop      â†’ MediaPipe tracking, Simple Gesture Logic
+  3. mouse_loop   â†’ 60fps smoothed cursor movement
+  4. webrtc_loop  â†’ WebRTC streaming
 
 Robust Gesture Engine (No complex FSM):
   - Tracks raw EAR and applies 3-frame hysteresis to prevent noise.
@@ -16,6 +16,7 @@ Robust Gesture Engine (No complex FSM):
 """
 
 import sys
+import subprocess
 import cv2
 import mediapipe as mp
 import pyautogui
@@ -38,14 +39,14 @@ from config import get_server_url, get_ws_url_base
 os.environ['TF_CPP_MIN_LOG_LEVEL'] = '3'
 warnings.filterwarnings('ignore')
 
-# ────────────────────────────────────────────────────────────
+# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 #  DeepFace (emotion-based pain detection)
-# ────────────────────────────────────────────────────────────
+# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 try:
     from deepface import DeepFace
     HAS_DEEPFACE = True
 except ImportError:
-    print("⚠️  DeepFace not found. Facial Pain Detection disabled.")
+    print("âš ï¸  DeepFace not found. Facial Pain Detection disabled.")
     HAS_DEEPFACE = False
 
 PATIENT_ID = int(sys.argv[1]) if len(sys.argv) > 1 else 1
@@ -139,9 +140,15 @@ class FaceMouseTracker:
         self.eye_state_closed = False
         self.close_start_time = 0
         self.toggled_this_close = False
-        
+
         self.blinks = []
         self.last_click_time = 0
+
+        # Triple-blink â†’ floating keyboard
+        self._pending_click_time = 0.0   # >0 = deferred click waiting
+        self._kb_proc = None             # subprocess handle for floating keyboard
+        TRIPLE_BLINK_WAIT = 0.35         # seconds to wait for 3rd blink after 2nd
+        self.TRIPLE_BLINK_WAIT = TRIPLE_BLINK_WAIT
 
         self.is_paused = False
 
@@ -200,11 +207,39 @@ class FaceMouseTracker:
                 self.latest_frame = frame
         cap.release()
 
+    def _toggle_keyboard(self):
+        """Spawn or kill the floating keyboard subprocess on triple blink."""
+        if self._kb_proc and self._kb_proc.poll() is None:
+            # Keyboard is running â†’ close it
+            try:
+                self._kb_proc.terminate()
+                self._kb_proc.wait(timeout=2)
+            except Exception:
+                try: self._kb_proc.kill()
+                except: pass
+            self._kb_proc = None
+            print("âŒ¨ï¸ Floating keyboard closed")
+            try:
+                import winsound; winsound.Beep(700, 80)
+            except: pass
+        else:
+            # Keyboard not running â†’ launch it
+            kb_script = os.path.join(os.path.dirname(__file__), "floating_keyboard.py")
+            self._kb_proc = subprocess.Popen(
+                [sys.executable, kb_script],
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            )
+            print("âŒ¨ï¸ Floating keyboard opened")
+            try:
+                import winsound; winsound.Beep(1100, 80)
+            except: pass
+
     def _trigger_sos(self, reason):
+
         now = time.time()
         if now - self.last_auto_sos_time < self.SOS_COOLDOWN: return
         self.last_auto_sos_time = now
-        print(f"\n🚨 AI AUTO-SOS: {reason}")
+        print(f"\nðŸš¨ AI AUTO-SOS: {reason}")
         def _post():
             try:
                 requests.post(SOS_URL, data={'pid': PATIENT_ID, 'reason': reason}, timeout=5)
@@ -323,20 +358,39 @@ class FaceMouseTracker:
                         if not self.toggled_this_close:
                             if self.MIN_BLINK_DUR <= duration <= self.MAX_BLINK_DUR:
                                 self.blinks.append(now)
-                                print(f"👁️ Blink detected! Duration: {duration:.3f}s (Blinks in queue: {len(self.blinks)})")
+                                print(f"ðŸ‘ï¸ Blink detected! Duration: {duration:.3f}s (Blinks in queue: {len(self.blinks)})")
                             else:
                                 print(f"   [Ignored Blink] Duration: {duration:.3f}s (Out of bounds)")
                                 
                     # Drop old blinks
                     self.blinks = [t for t in self.blinks if now - t <= self.DOUBLE_BLINK_WINDOW]
 
-                    # Check for clicks
-                    if len(self.blinks) >= 2:
-                        if now - self.last_click_time > self.CLICK_COOLDOWN:
-                            local_click = True
-                            self.last_click_time = now
-                            print("🖱️ MOUSE CLICK TRIGGERED!")
-                        self.blinks.clear()
+                    # â”€â”€ Triple-blink / Double-blink logic â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+                    # After 2nd blink, wait TRIPLE_BLINK_WAIT seconds.
+                    # 3rd blink in that window â†’ toggle keyboard (cancel click).
+                    # No 3rd blink â†’ fire normal click.
+
+                    local_click = False
+
+                    if self._pending_click_time > 0:
+                        if len(self.blinks) >= 3:
+                            # Triple blink â†’ toggle floating keyboard
+                            self._pending_click_time = 0.0
+                            self.blinks.clear()
+                            self._toggle_keyboard()
+                        elif now >= self._pending_click_time:
+                            # Timeout: fire the deferred click
+                            if now - self.last_click_time > self.CLICK_COOLDOWN:
+                                local_click = True
+                                self.last_click_time = now
+                                print("ðŸ–±ï¸ MOUSE CLICK TRIGGERED!")
+                            self._pending_click_time = 0.0
+                            self.blinks.clear()
+                    else:
+                        if len(self.blinks) >= 2:
+                            # Start deferred window â€” don't click yet
+                            self._pending_click_time = now + self.TRIPLE_BLINK_WAIT
+                    # â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
                     # Check for pause hold WHILE eyes are closed
                     if self.eye_state_closed and not self.toggled_this_close:
@@ -458,7 +512,7 @@ class FaceMouseTracker:
         while self.running:
             try:
                 async with websockets.connect(WS_URL) as ws:
-                    print(f"📡 WebRTC Node Connected: {WS_URL}")
+                    print(f"ðŸ“¡ WebRTC Node Connected: {WS_URL}")
                     async for raw in ws:
                         data = json.loads(raw)
                         src = data.get('source_caretaker')
@@ -496,7 +550,7 @@ class FaceMouseTracker:
 
     def main_loop(self):
         for thr in self.threads: thr.start()
-        print("\n⏳ Calibrating... Keep head straight.\n")
+        print("\nâ³ Calibrating... Keep head straight.\n")
         win = False
         while self.running:
             df = None
@@ -528,29 +582,30 @@ if __name__ == "__main__":
 --- OLD BACKUP CODE ---
 
 """
-Assistive Face Mouse Control — Production-Ready Rewrite
+Assistive Face Mouse Control â€” Production-Ready Rewrite
 =======================================================
 Architecture:
-  camera_loop  → captures frames at 30fps
-  ai_loop      → processes frames: MediaPipe FaceMesh, gesture FSM, state updates
-  mouse_loop   → applies smoothed cursor movement at 60fps
-  webrtc_loop  → streams video to Flutter app via WebRTC
+  camera_loop  â†’ captures frames at 30fps
+  ai_loop      â†’ processes frames: MediaPipe FaceMesh, gesture FSM, state updates
+  mouse_loop   â†’ applies smoothed cursor movement at 60fps
+  webrtc_loop  â†’ streams video to Flutter app via WebRTC
 
 Gesture FSM (Finite State Machine):
-  NORMAL  ──[sustained eye close ≥ 2s]──▶  PAUSED
-  PAUSED  ──[sustained eye close ≥ 2s]──▶  NORMAL
-  NORMAL  ──[double blink < 0.6s]       ──▶  CLICK  (momentary)
+  NORMAL  â”€â”€[sustained eye close â‰¥ 2s]â”€â”€â–¶  PAUSED
+  PAUSED  â”€â”€[sustained eye close â‰¥ 2s]â”€â”€â–¶  NORMAL
+  NORMAL  â”€â”€[double blink < 0.6s]       â”€â”€â–¶  CLICK  (momentary)
   
-  ⚠ During PAUSE HOLD (counting towards toggle), blink accumulation is FROZEN.
-  ⚠ 500ms blackout after pause toggle prevents phantom clicks.
+  âš  During PAUSE HOLD (counting towards toggle), blink accumulation is FROZEN.
+  âš  500ms blackout after pause toggle prevents phantom clicks.
 
 EAR Calibration:
   First 60 frames: collect open-eye EAR samples.
   BLINK_THRESHOLD = mean(samples) * 0.60   (60% of natural open-eye EAR)
-  This is user-adaptive — no hardcoded value.
+  This is user-adaptive â€” no hardcoded value.
 """
 
 import sys
+import subprocess
 import cv2
 import mediapipe as mp
 import pyautogui
@@ -572,19 +627,19 @@ from av import VideoFrame
 os.environ['TF_CPP_MIN_LOG_LEVEL'] = '3'
 warnings.filterwarnings('ignore')
 
-# ────────────────────────────────────────────────────────────
+# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 #  Optional DeepFace (emotion-based pain detection)
-# ────────────────────────────────────────────────────────────
+# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 try:
     from deepface import DeepFace
     HAS_DEEPFACE = True
 except ImportError:
-    print("⚠️  DeepFace not found. Facial Pain Detection disabled.")
+    print("âš ï¸  DeepFace not found. Facial Pain Detection disabled.")
     HAS_DEEPFACE = False
 
-# ────────────────────────────────────────────────────────────
+# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 #  Patient ID from command line
-# ────────────────────────────────────────────────────────────
+# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 if len(sys.argv) > 1:
     try:
         PATIENT_ID = int(sys.argv[1])
@@ -593,16 +648,16 @@ if len(sys.argv) > 1:
 else:
     PATIENT_ID = 1
 
-# ────────────────────────────────────────────────────────────
+# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 #  Network endpoints
-# ────────────────────────────────────────────────────────────
+# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 SOSERVER_IP = "http://127.0.0.1:8000"
 SOS_URL     = f"{SOSERVER_IP}/myapp/TriggerSOS/"
 WS_URL      = f"ws://127.0.0.1:8000/ws/node/{PATIENT_ID}/"
 
-# ────────────────────────────────────────────────────────────
-#  AI-SOS config — cached to avoid disk I/O every frame
-# ────────────────────────────────────────────────────────────
+# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+#  AI-SOS config â€” cached to avoid disk I/O every frame
+# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 CONFIG_PATH   = os.path.join(os.path.dirname(__file__), "ai_sos_config.json")
 _sos_cache    = {'enabled': True, 'mtime': 0}
 
@@ -619,16 +674,16 @@ def is_ai_sos_enabled() -> bool:
         pass
     return _sos_cache['enabled']
 
-# ────────────────────────────────────────────────────────────
+# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 #  Safe mouse move (keep cursor inside screen bounds)
-# ────────────────────────────────────────────────────────────
+# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 def safe_move(x, y, sw, sh):
     pyautogui.moveTo(max(5, min(sw - 5, x)), max(5, min(sh - 5, y)), _pause=False)
 
 
-# ════════════════════════════════════════════════════════════
+# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 #  WebRTC Video Track
-# ════════════════════════════════════════════════════════════
+# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 class CustomVideoTrack(VideoStreamTrack):
     def __init__(self, tracker):
         super().__init__()
@@ -649,37 +704,37 @@ class CustomVideoTrack(VideoStreamTrack):
         return vf
 
 
-# ════════════════════════════════════════════════════════════
+# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 #  Gesture FSM States
-# ════════════════════════════════════════════════════════════
+# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 class GestureState:
     NORMAL     = "NORMAL"      # Fully active
     PAUSE_HOLD = "PAUSE_HOLD"  # Eyes closed, counting towards pause/resume toggle
     PAUSED     = "PAUSED"      # Mouse movement frozen
-    BLACKOUT   = "BLACKOUT"    # 500ms after toggle — ignore all blinks
+    BLACKOUT   = "BLACKOUT"    # 500ms after toggle â€” ignore all blinks
 
 
-# ════════════════════════════════════════════════════════════
+# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 #  Main Face Mouse Tracker
-# ════════════════════════════════════════════════════════════
+# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 class FaceMouseTracker:
-    # ── Tunable parameters ──────────────────────────────────
+    # â”€â”€ Tunable parameters â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     HEAD_DEAD_ZONE          = 0.010
     BASE_HEAD_SENSITIVITY   = 35
     ACCELERATION_FACTOR     = 60
     MAX_SPEED               = 70
     SMOOTHING_FACTOR        = 0.45
 
-    # EAR calibration — adaptive, set after calibration phase
+    # EAR calibration â€” adaptive, set after calibration phase
     EAR_CAL_FRAMES          = 25      # frames to sample (takes ~1s at 25fps)
     EAR_OPEN_RATIO          = 0.55    # blink threshold = open_mean * 0.55
     EAR_FALLBACK_THRESHOLD  = 0.15    # used while calibration is in progress
 
     # Blink / double-click parameters
     EYE_CONFIRM_FRAMES  = 3       # consecutive frames needed to confirm eye state change
-    DOUBLE_BLINK_WINDOW = 1.0     # seconds: time window for double-blink (was 0.6 — too tight)
+    DOUBLE_BLINK_WINDOW = 1.0     # seconds: time window for double-blink (was 0.6 â€” too tight)
     MIN_BLINK_DURATION  = 0.05    # minimum valid blink duration
-    MAX_BLINK_DURATION  = 0.55    # maximum valid blink duration (was 0.4 — missed slower blinks)
+    MAX_BLINK_DURATION  = 0.55    # maximum valid blink duration (was 0.4 â€” missed slower blinks)
     CLICK_COOLDOWN      = 0.80    # min time between consecutive clicks
 
     # Pause gesture
@@ -724,7 +779,7 @@ class FaceMouseTracker:
         self._last_toggle_time    = 0
         self._blackout_start      = None
 
-        # EAR hysteresis counters — require N consecutive frames to confirm state change.
+        # EAR hysteresis counters â€” require N consecutive frames to confirm state change.
         # This prevents a single noisy MediaPipe frame from triggering false blinks
         # or resetting the pause hold timer during sustained eye closure.
         self._consec_closed       = 0   # consecutive frames where both EARs < threshold
@@ -739,7 +794,7 @@ class FaceMouseTracker:
         # SOS state
         self.last_auto_sos_time   = 0
 
-        # Shared state between ai_loop → mouse_loop (protected by mouse_lock)
+        # Shared state between ai_loop â†’ mouse_loop (protected by mouse_lock)
         self.target_dx            = 0.0
         self.target_dy            = 0.0
         self.target_scroll        = 0
@@ -767,9 +822,9 @@ class FaceMouseTracker:
         self._mouse_thread  = threading.Thread(target=self._mouse_loop,    daemon=True)
         self._webrtc_thread = threading.Thread(target=self._start_webrtc,  daemon=True)
 
-    # ────────────────────────────────────────────────────────
-    #  EAR — 6-Landmark Standard Formula
-    # ────────────────────────────────────────────────────────
+    # â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    #  EAR â€” 6-Landmark Standard Formula
+    # â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     def _ear6(self, lm, p1, p2, p3, p4, p5, p6):
         """Standard 6-point Eye Aspect Ratio (Soukupova & Cech, 2016).
         Indices map to: outer-left, top-outer, top-inner, outer-right, bot-inner, bot-outer.
@@ -782,7 +837,7 @@ class FaceMouseTracker:
 
     def _get_both_ear(self, lm):
         """Returns (left_ear, right_ear) using 6 landmarks each."""
-        # Left eye  — MediaPipe 468-landmark map
+        # Left eye  â€” MediaPipe 468-landmark map
         L = self._ear6(lm, 33, 160, 158, 133, 153, 144)
         # Right eye
         R = self._ear6(lm, 362, 385, 387, 263, 373, 380)
@@ -799,11 +854,11 @@ class FaceMouseTracker:
             mean_open = float(np.mean(self._ear_cal_samples))
             self.ear_threshold = round(mean_open * self.EAR_OPEN_RATIO, 4)
             self.ear_calibrated = True
-            print(f"✅ EAR Calibrated: open_mean={mean_open:.4f}  threshold={self.ear_threshold:.4f}")
+            print(f"âœ… EAR Calibrated: open_mean={mean_open:.4f}  threshold={self.ear_threshold:.4f}")
 
-    # ────────────────────────────────────────────────────────
+    # â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     #  Mouth Aspect Ratio (simple vertical/horizontal)
-    # ────────────────────────────────────────────────────────
+    # â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     def _get_mouth_ratio(self, lm):
         """Returns the vertical gap between inner lips (landmark 13=upper, 14=lower).
         This is a raw normalized Y-distance, same scale as the original implementation.
@@ -811,9 +866,9 @@ class FaceMouseTracker:
         """
         return abs(lm[14].y - lm[13].y)
 
-    # ────────────────────────────────────────────────────────
-    #  Gesture FSM — called every AI frame
-    # ────────────────────────────────────────────────────────
+    # â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    #  Gesture FSM â€” called every AI frame
+    # â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     def _process_eye_gestures(self, left_ear, right_ear, now):
         """
         Hysteresis-based eye gesture FSM.
@@ -821,13 +876,13 @@ class FaceMouseTracker:
         single noisy MediaPipe frame cannot reset the pause timer or fake a blink.
 
         Pause gesture:  both eyes confirmed CLOSED for >= PAUSE_HOLD_DURATION seconds
-        Double-blink:   two quick blinks (each 0.05–0.55s), both within 1.0s of each other
+        Double-blink:   two quick blinks (each 0.05â€“0.55s), both within 1.0s of each other
         """
         raw_closed = (left_ear < self.ear_threshold and right_ear < self.ear_threshold)
         do_click   = False
         gs         = self.gesture_state
 
-        # ── Update hysteresis counters ──────────────────────────────────
+        # â”€â”€ Update hysteresis counters â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
         if raw_closed:
             self._consec_closed += 1
             self._consec_open    = 0
@@ -839,7 +894,7 @@ class FaceMouseTracker:
         confirmed_closed = (self._consec_closed >= self.EYE_CONFIRM_FRAMES)
         confirmed_open   = (self._consec_open   >= self.EYE_CONFIRM_FRAMES)
 
-        # ── BLACKOUT: ignore all gestures for POST_TOGGLE_BLACKOUT after toggle ──
+        # â”€â”€ BLACKOUT: ignore all gestures for POST_TOGGLE_BLACKOUT after toggle â”€â”€
         if gs == GestureState.BLACKOUT:
             if now - self._blackout_start >= self.POST_TOGGLE_BLACKOUT:
                 self._blink_times.clear()
@@ -852,7 +907,7 @@ class FaceMouseTracker:
                 )
             return do_click
 
-        # ── PAUSE HOLD: start/stop timer using confirmed (debounced) state ──
+        # â”€â”€ PAUSE HOLD: start/stop timer using confirmed (debounced) state â”€â”€
         # Using confirmed_closed means a 1-2 frame EAR spike does NOT reset the timer.
         if confirmed_closed:
             if self._pause_hold_start is None:
@@ -866,7 +921,7 @@ class FaceMouseTracker:
                     self._pause_hold_start  = None
                     self._blackout_start    = now
                     self.gesture_state      = GestureState.BLACKOUT
-                    print(f"⏸️  Mouse {'PAUSED' if self.is_paused_flag else 'RESUMED'}")
+                    print(f"â¸ï¸  Mouse {'PAUSED' if self.is_paused_flag else 'RESUMED'}")
                     try:
                         import winsound
                         winsound.Beep(500 if self.is_paused_flag else 1200, 300)
@@ -877,7 +932,7 @@ class FaceMouseTracker:
             # Only reset pause hold timer once eyes are CONFIRMED open (not on a noisy frame)
             self._pause_hold_start = None
 
-        # ── DOUBLE-BLINK: only in NORMAL state, using confirmed eye transitions ──
+        # â”€â”€ DOUBLE-BLINK: only in NORMAL state, using confirmed eye transitions â”€â”€
         if self.gesture_state == GestureState.NORMAL:
             # Rising edge: eyes confirmed closed and were NOT previously confirmed closed
             if confirmed_closed and not self._eye_confirmed_closed:
@@ -907,9 +962,9 @@ class FaceMouseTracker:
 
         return do_click
 
-    # ────────────────────────────────────────────────────────
+    # â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     #  Camera Loop
-    # ────────────────────────────────────────────────────────
+    # â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     def _camera_loop(self):
         cap = cv2.VideoCapture(0)
         cap.set(cv2.CAP_PROP_FRAME_WIDTH,  640)
@@ -925,9 +980,9 @@ class FaceMouseTracker:
                 self.latest_frame = frame
         cap.release()
 
-    # ────────────────────────────────────────────────────────
-    #  AI Loop — Face + Gesture processing
-    # ────────────────────────────────────────────────────────
+    # â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    #  AI Loop â€” Face + Gesture processing
+    # â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     def _ai_loop(self):
         face_mesh = mp.solutions.face_mesh.FaceMesh(
             refine_landmarks         = True,
@@ -945,7 +1000,7 @@ class FaceMouseTracker:
         mouth_open_t     = None
         pain_t           = None
 
-        last_frame_id = None   # for deduplication — skip if same frame as last tick
+        last_frame_id = None   # for deduplication â€” skip if same frame as last tick
 
         while self.running:
             frame = None
@@ -964,11 +1019,11 @@ class FaceMouseTracker:
             res  = face_mesh.process(rgb)
             ai   = is_ai_sos_enabled()
 
-            # ── Default status ──────────────────────────────
+            # â”€â”€ Default status â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
             st_text  = "No face detected"
             st_color = (0, 0, 255)
 
-            # ── Face absent → fall detection ─────────────────
+            # â”€â”€ Face absent â†’ fall detection â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
             if not res.multi_face_landmarks:
                 if ai:
                     face_absent_t = face_absent_t or now
@@ -992,7 +1047,7 @@ class FaceMouseTracker:
 
                 nose = lm[1]
 
-                # ── Head calibration phase ──────────────────
+                # â”€â”€ Head calibration phase â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
                 # EAR calibration and gesture FSM run during head-cal too,
                 # so gestures are available even before the cursor activates.
                 left_ear, right_ear = self._get_both_ear(lm)
@@ -1009,7 +1064,7 @@ class FaceMouseTracker:
                     # Process eye gestures even during calibration (blink/pause still work)
                     self._process_eye_gestures(left_ear, right_ear, now)
                 else:
-                    # ── Compute head movement ───────────────
+                    # â”€â”€ Compute head movement â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
                     dx = nose.x - self.neutral_nose_x
                     dy = nose.y - self.neutral_nose_y
                     if abs(dx) < self.HEAD_DEAD_ZONE: dx = 0
@@ -1020,7 +1075,7 @@ class FaceMouseTracker:
                     move_x  = max(-self.MAX_SPEED, min(self.MAX_SPEED, dx * self.BASE_HEAD_SENSITIVITY * accel_x))
                     move_y  = max(-self.MAX_SPEED, min(self.MAX_SPEED, dy * self.BASE_HEAD_SENSITIVITY * accel_y))
 
-                    # ── Seizure detection ───────────────────
+                    # â”€â”€ Seizure detection â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
                     if ai and prev_nose is not None:
                         dist = math.hypot(nose.x - prev_nose[0], nose.y - prev_nose[1])
                         seizure_hist.append((now, dist))
@@ -1031,7 +1086,7 @@ class FaceMouseTracker:
                         seizure_hist.clear()
                     prev_nose = (nose.x, nose.y)
 
-                    # ── Mouth / scroll detection ────────────
+                    # â”€â”€ Mouth / scroll detection â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
                     mouth_ratio = self._get_mouth_ratio(lm)
                     is_mouth_open    = mouth_ratio > self.MOUTH_OPEN_THRESHOLD
                     is_choking_mouth = mouth_ratio > self.CHOKING_MOUTH_THRESHOLD
@@ -1047,7 +1102,7 @@ class FaceMouseTracker:
                     elif not is_choking_mouth:
                         mouth_open_t = None
 
-                    # ── EAR + gesture FSM ───────────────────
+                    # â”€â”€ EAR + gesture FSM â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
                     # left_ear/right_ear already computed at top of face-detected block
                     if not self.ear_calibrated:
                         ear_st = f"EAR cal: {len(self._ear_cal_samples)}/{self.EAR_CAL_FRAMES}"
@@ -1056,13 +1111,13 @@ class FaceMouseTracker:
 
                     both_eyes_closed = (left_ear < self.ear_threshold and right_ear < self.ear_threshold)
 
-                    # Run gesture FSM — returns whether a click should fire
+                    # Run gesture FSM â€” returns whether a click should fire
                     do_click = self._process_eye_gestures(left_ear, right_ear, now)
 
                     is_paused = self.is_paused_flag
                     gs        = self.gesture_state
 
-                    # ── Determine cursor / scroll targets ───
+                    # â”€â”€ Determine cursor / scroll targets â”€â”€â”€
                     target_dx     = 0.0
                     target_dy_val = 0.0
                     target_scroll = 0
@@ -1092,7 +1147,7 @@ class FaceMouseTracker:
                             st_text  = "Ready"
                             st_color = (0, 200, 0)
 
-                    # ── Push to shared state ─────────────────
+                    # â”€â”€ Push to shared state â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
                     with self.mouse_lock:
                         self.target_dx     = target_dx
                         self.target_dy     = target_dy_val
@@ -1102,7 +1157,7 @@ class FaceMouseTracker:
                         if target_scroll != 0:
                             self.target_scroll = target_scroll
 
-                    # ── DeepFace emotion / pain SOS ─────────
+                    # â”€â”€ DeepFace emotion / pain SOS â”€â”€â”€â”€â”€â”€â”€â”€â”€
                     if HAS_DEEPFACE and ai:
                         if self.emotion_queue.empty():
                             try: self.emotion_queue.put_nowait(rgb)
@@ -1117,7 +1172,7 @@ class FaceMouseTracker:
                         else:
                             pain_t = None
 
-                    # ── HUD overlays ─────────────────────────
+                    # â”€â”€ HUD overlays â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
                     # EAR values row (raw_closed = instant reading, confirmed = debounced)
                     raw_closed_now = (left_ear < self.ear_threshold and right_ear < self.ear_threshold)
                     ear_color = (0, 0, 255) if self._eye_confirmed_closed else (200, 200, 200)
@@ -1167,7 +1222,7 @@ class FaceMouseTracker:
                         cv2.putText(frame, f"Motion:{total_dist:.2f}/{self.SEIZURE_DISTANCE_THRESH}",
                                     (10, 140), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (0, 165, 255), 1)
 
-            # ── Main status line (always rendered) ─────────
+            # â”€â”€ Main status line (always rendered) â”€â”€â”€â”€â”€â”€â”€â”€â”€
             cv2.putText(frame, st_text, (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.8, st_color, 2)
             cv2.putText(frame, f"AI-SOS: {'ON' if ai else 'OFF'}",
                         (frame.shape[1] - 120, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.45,
@@ -1178,9 +1233,9 @@ class FaceMouseTracker:
             with self.frame_lock:
                 self.display_frame = frame
 
-    # ────────────────────────────────────────────────────────
-    #  Mouse Loop — 60 Hz smoothed cursor movement
-    # ────────────────────────────────────────────────────────
+    # â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    #  Mouse Loop â€” 60 Hz smoothed cursor movement
+    # â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     def _mouse_loop(self):
         smooth_x = 0.0
         smooth_y = 0.0
@@ -1221,15 +1276,15 @@ class FaceMouseTracker:
             if elapsed < frame_time:
                 time.sleep(frame_time - elapsed)
 
-    # ────────────────────────────────────────────────────────
+    # â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     #  Auto-SOS trigger (rate-limited)
-    # ────────────────────────────────────────────────────────
+    # â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     def _trigger_sos(self, reason: str):
         now = time.time()
         if now - self.last_auto_sos_time < self.SOS_COOLDOWN:
             return
         self.last_auto_sos_time = now
-        print(f"\n🚨 AI AUTO-SOS: {reason}")
+        print(f"\nðŸš¨ AI AUTO-SOS: {reason}")
         def _post():
             try:
                 requests.post(SOS_URL, data={'pid': PATIENT_ID, 'reason': reason}, timeout=5)
@@ -1239,9 +1294,9 @@ class FaceMouseTracker:
                 print(f"SOS post failed: {e}")
         threading.Thread(target=_post, daemon=True).start()
 
-    # ────────────────────────────────────────────────────────
+    # â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     #  Emotion Worker (DeepFace, runs in background thread)
-    # ────────────────────────────────────────────────────────
+    # â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     def _emotion_worker(self):
         while self.running:
             try:
@@ -1253,9 +1308,9 @@ class FaceMouseTracker:
             except (queue.Empty, Exception):
                 pass
 
-    # ────────────────────────────────────────────────────────
+    # â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     #  WebRTC Signaling Loop
-    # ────────────────────────────────────────────────────────
+    # â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     def _start_webrtc(self):
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
@@ -1268,7 +1323,7 @@ class FaceMouseTracker:
             try:
                 async with websockets.connect(WS_URL) as ws:
                     retry_delay = 3
-                    print(f"📡 WebRTC Node Connected: {WS_URL}")
+                    print(f"ðŸ“¡ WebRTC Node Connected: {WS_URL}")
                     async for raw in ws:
                         data    = json.loads(raw)
                         src     = data.get('source_caretaker')
@@ -1304,7 +1359,7 @@ class FaceMouseTracker:
                                 "target_caretaker_channel": src,
                                 "payload": {"type": "answer", "sdp": pc.localDescription.sdp}
                             }))
-                            print("🎥 WebRTC Answer sent. Streaming.")
+                            print("ðŸŽ¥ WebRTC Answer sent. Streaming.")
 
                         elif ptype == 'candidate' and pc:
                             try:
@@ -1321,23 +1376,23 @@ class FaceMouseTracker:
                         elif ptype == 'stop' and pc:
                             await pc.close()
                             pc = None
-                            print("🛑 WebRTC stopped by caretaker.")
+                            print("ðŸ›‘ WebRTC stopped by caretaker.")
 
             except Exception as e:
-                print(f"⚠️  WebRTC error: {e}. Retry in {retry_delay}s")
+                print(f"âš ï¸  WebRTC error: {e}. Retry in {retry_delay}s")
                 await asyncio.sleep(retry_delay)
                 retry_delay = min(retry_delay * 2, 60)
 
-    # ────────────────────────────────────────────────────────
+    # â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     #  Main Entry Point
-    # ────────────────────────────────────────────────────────
+    # â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     def main_loop(self):
         self._cam_thread.start()
         self._ai_thread.start()
         self._mouse_thread.start()
         self._webrtc_thread.start()
 
-        print("\n⏳ Calibrating... Keep head straight and eyes naturally open.\n")
+        print("\nâ³ Calibrating... Keep head straight and eyes naturally open.\n")
 
         window_created = False
         while self.running:
@@ -1363,30 +1418,31 @@ class FaceMouseTracker:
 
         self.running = False
         cv2.destroyAllWindows()
-        print("\n👋 Face Mouse Control stopped.")
+        print("\nðŸ‘‹ Face Mouse Control stopped.")
 
 
-# ════════════════════════════════════════════════════════════
+# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 #  Entry point
-# ════════════════════════════════════════════════════════════
+# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 if __name__ == "__main__":
-    print("🎮 Assistive Face Mouse Control  (Patient ID:", PATIENT_ID, ")")
+    print("ðŸŽ® Assistive Face Mouse Control  (Patient ID:", PATIENT_ID, ")")
     print("=" * 60)
-    print("  • Tilt head          → move cursor")
-    print("  • Double-blink       → left click")
-    print("  • Mouth open + tilt  → scroll")
-    print("  • Hold eyes closed ≥ 2s → pause / resume mouse")
-    print("  • ESC                → exit")
+    print("  â€¢ Tilt head          â†’ move cursor")
+    print("  â€¢ Double-blink       â†’ left click")
+    print("  â€¢ Mouth open + tilt  â†’ scroll")
+    print("  â€¢ Hold eyes closed â‰¥ 2s â†’ pause / resume mouse")
+    print("  â€¢ ESC                â†’ exit")
     print("=" * 60)
     try:
         t = FaceMouseTracker()
         t.main_loop()
     except KeyboardInterrupt:
-        print("\n⚠️  Interrupted")
+        print("\nâš ï¸  Interrupted")
         t.running = False
         cv2.destroyAllWindows()
     except Exception as ex:
-        print(f"\n❌ Error: {ex}")
+        print(f"\nâŒ Error: {ex}")
         import traceback
         traceback.print_exc()
 '''
+

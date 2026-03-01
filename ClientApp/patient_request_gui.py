@@ -178,18 +178,28 @@ def poll_sos_ack():
     root.after(2000, poll_sos_ack)
 
 # ─────────────────────────────────────────────────────────
-#  WEB SEARCH
+#  WEB SEARCH + PLATFORM SEARCH
 # ─────────────────────────────────────────────────────────
-def perform_search():
+PLATFORMS = [
+    ("YouTube",   "https://www.youtube.com/results?search_query="),
+    ("Google",    "https://www.google.com/search?q="),
+    ("Wikipedia", "https://en.wikipedia.org/w/index.php?search="),
+    ("Amazon",    "https://www.amazon.in/s?k="),
+    ("Spotify",   "https://open.spotify.com/search/"),
+]
+
+def perform_search(base_url=None):
     query = search_entry.get().strip()
     if not query:
         messagebox.showwarning("Empty Search", "Please enter a search query")
         return
-    url = f"https://www.google.com/search?q={urllib.parse.quote(query)}"
+    if base_url is None:
+        base_url = "https://www.google.com/search?q="
+    url = base_url + urllib.parse.quote(query)
     try:
         webbrowser.open(url)
-        search_btn.configure(fg_color=SUCCESS_COLOR, text="✓ Opened!")
-        root.after(2000, lambda: search_btn.configure(fg_color=SEARCH_COLOR, text="🔍 Search"))
+        search_btn.configure(fg_color=SUCCESS_COLOR, text="Opened!")
+        root.after(2000, lambda: search_btn.configure(fg_color=SEARCH_COLOR, text="Search"))
         search_entry.focus_set()
     except Exception as e:
         messagebox.showerror("Error", str(e))
@@ -481,6 +491,30 @@ search_btn = ctk.CTkButton(search_row, text="🔍 Search",
                             fg_color=SEARCH_COLOR, hover_color="#7c3aed",
                             command=perform_search, height=S(42), width=S(110), corner_radius=8)
 search_btn.pack(side=tk.RIGHT)
+
+# ── BROWSE & SEARCH PLATFORM CARD ─────────────────────────
+plat_card  = ctk.CTkFrame(left_panel, corner_radius=12, fg_color=CARD_BG)
+plat_card.pack(fill=tk.X, pady=(0, S(12)))
+plat_inner = ctk.CTkFrame(plat_card, fg_color="transparent")
+plat_inner.pack(fill=tk.BOTH, padx=S(18), pady=S(14))
+
+ctk.CTkLabel(plat_inner, text="Browse & Search",
+             font=ctk.CTkFont(size=S(13), weight="bold")).pack(anchor="w", pady=(0, S(4)))
+ctk.CTkLabel(plat_inner,
+             text="Type a search term above, then click a platform to open",
+             font=ctk.CTkFont(size=S(10)), text_color="gray").pack(anchor="w", pady=(0, S(10)))
+
+plat_btn_row = ctk.CTkFrame(plat_inner, fg_color="transparent")
+plat_btn_row.pack(fill=tk.X)
+
+_PLAT_COLORS = ["#dc2626", "#4285F4", "#3f9142", "#f97316", "#1DB954"]
+for (label, base_url), color in zip(PLATFORMS, _PLAT_COLORS):
+    ctk.CTkButton(plat_btn_row, text=label,
+                  font=ctk.CTkFont(size=S(12), weight="bold"),
+                  height=S(40), corner_radius=8,
+                  fg_color=color, hover_color=color,
+                  command=lambda u=base_url: perform_search(u)).pack(
+                      side=tk.LEFT, padx=(0, S(6)))
 
 # ── TEXT ENTRY CARD ───────────────────────────────────────
 entry_card  = ctk.CTkFrame(left_panel, corner_radius=12, fg_color=CARD_BG)
