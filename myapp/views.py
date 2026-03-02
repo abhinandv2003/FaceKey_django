@@ -6,7 +6,7 @@ from asgiref.sync import async_to_sync
 from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.hashers import check_password, make_password
 from django.contrib.auth.models import User, Group
-from django.db.models import Avg, Q
+from django.db.models import Avg, Count, Q
 from django.http import JsonResponse
 from django.shortcuts import render, redirect
 from django.views.decorators.csrf import csrf_exempt
@@ -488,8 +488,6 @@ def DeletePatientRequest(request):
         return JsonResponse({'status': 'ok'})
     except PatientRequest.DoesNotExist:
         return JsonResponse({'status': 'fail', 'message': 'Request not found'})
-
-from django.db.models import Count
 
 @csrf_exempt
 @require_POST
