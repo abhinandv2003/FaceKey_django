@@ -701,8 +701,13 @@ class DashboardScreen(ctk.CTkFrame):
             self.after(0, lambda: self._render_requests([]))
 
     def _render_requests(self, reqs):
+        if not self.winfo_exists():
+            return
+            
         for w in self.req_list_frame.winfo_children():
-            w.destroy()
+            # if w.winfo_exists() check since widget might be already destroyed by another event
+            if w.winfo_exists():
+                w.destroy()
 
         if not reqs:
             ctk.CTkLabel(self.req_list_frame,
@@ -720,7 +725,7 @@ class DashboardScreen(ctk.CTkFrame):
             row_inner.pack(fill=tk.X, padx=14, pady=10)
 
             # Status dot
-            dot_canvas = tk.Canvas(row_inner, width=10, height=10, bg=CARD_BG2[1:],
+            dot_canvas = tk.Canvas(row_inner, width=10, height=10, bg=CARD_BG2,
                                    highlightthickness=0)
             dot_canvas.create_oval(1, 1, 9, 9, fill=status_color, outline="")
             dot_canvas.pack(side=tk.LEFT, padx=(0, 10))
@@ -764,9 +769,8 @@ class DashboardScreen(ctk.CTkFrame):
         script = os.path.join(os.path.dirname(__file__), "patient_request_gui.py")
 
         def _run():
-            import time; time.sleep(0.4)
             self._req_proc = _spawn(["python", script, str(self.patient["id"])])
-            self.after(0, self._hide_loading)
+            self.after(0, lambda: self.after(1500, self._hide_loading))
 
         threading.Thread(target=_run, daemon=True).start()
 
@@ -780,9 +784,8 @@ class DashboardScreen(ctk.CTkFrame):
         script = os.path.join(os.path.dirname(__file__), "face_mouse_control.py")
 
         def _run():
-            import time; time.sleep(0.4)
             self._face_proc = _spawn(["python", script, str(self.patient["id"])])
-            self.after(0, self._hide_loading)
+            self.after(0, lambda: self.after(3500, self._hide_loading))
 
         threading.Thread(target=_run, daemon=True).start()
 

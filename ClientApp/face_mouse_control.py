@@ -250,11 +250,30 @@ class FaceMouseTracker:
         threading.Thread(target=_post, daemon=True).start()
 
     def _emotion_worker(self):
+        import collections
+        history = collections.deque(maxlen=15)
         while self.running:
             try:
                 frame = self.emotion_queue.get(timeout=1)
                 res = DeepFace.analyze(frame, actions=['emotion'], enforce_detection=False, silent=True)
-                self.current_emotion = (res[0] if isinstance(res, list) else res).get('dominant_emotion', 'neutral')
+                res_obj = res[0] if isinstance(res, list) else res
+                
+                dom = res_obj.get('dominant_emotion', 'neutral')
+                confidence = res_obj.get('emotion', {}).get(dom, 0)
+                
+                # Filter low confidence negative emotions
+                if confidence < 65.0 and dom in ['sad', 'fear', 'angry']:
+                    dom = 'neutral'
+                    
+                history.append(dom)
+                
+                if len(history) >= 5:
+                    c = collections.Counter(history)
+                    most_common, count = c.most_common(1)[0]
+                    if count / len(history) >= 0.7:
+                        self.current_emotion = most_common
+                else:
+                    self.current_emotion = dom
             except: pass
 
     def _ai_loop(self):
@@ -514,8 +533,13 @@ class FaceMouseTracker:
         pc = None
         while self.running:
             try:
-                async with websockets.connect(WS_URL) as ws:
-                    print(f"ðŸ“¡ WebRTC Node Connected: {WS_URL}")
+                if pc: 
+                    try: await pc.close()
+                    except: pass
+                    pc = None
+                    
+                async with websockets.connect(WS_URL, ping_interval=20, ping_timeout=20) as ws:
+                    print(f"📡 WebRTC Node Connected: {WS_URL}")
                     async for raw in ws:
                         data = json.loads(raw)
                         src = data.get('source_caretaker')
@@ -548,7 +572,13 @@ class FaceMouseTracker:
                         elif ptype == 'stop' and pc:
                             await pc.close()
                             pc = None
-            except:
+            except Exception as e:
+                # Release old connection on WebSocket drop
+                if pc:
+                    try: await pc.close()
+                    except: pass
+                    pc = None
+                print(f"WebRTC Loop disconnect, reconnecting... ({e})")
                 await asyncio.sleep(3)
 
     def main_loop(self):

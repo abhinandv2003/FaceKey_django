@@ -21,6 +21,7 @@ import json
 import os
 import tempfile
 import threading
+import atexit
 from config import get_server_url
 
 ctk.set_appearance_mode("dark")
@@ -140,7 +141,12 @@ def stop_sos_sound():
     global is_sos_ringing
     if is_sos_ringing:
         is_sos_ringing = False
-        winsound.PlaySound(None, winsound.SND_PURGE)
+        try:
+            winsound.PlaySound(None, winsound.SND_PURGE)
+        except:
+            pass
+
+atexit.register(stop_sos_sound)
 
 def trigger_sos():
     global active_sos_id
@@ -619,4 +625,8 @@ for item in BASIC_NEEDS:
 
 threading.Thread(target=load_frequent_requests, daemon=True).start()
 search_entry.focus_set()
-root.mainloop()
+
+try:
+    root.mainloop()
+finally:
+    stop_sos_sound()
