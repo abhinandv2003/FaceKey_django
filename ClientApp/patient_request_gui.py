@@ -36,6 +36,7 @@ SEND_URL          = _SERVER + "/PatientRequestDetect/"
 FREQ_URL          = _SERVER + "/PatientFrequentRequests/"
 SOS_URL           = _SERVER + "/TriggerSOS/"
 CHECK_SOS_ACK_URL = _SERVER + "/CheckSOSAck/"
+DEVICE_ALLOC_URL  = _SERVER + "/GetDeviceAllocation/"
 
 CONFIG_PATH = os.path.join(os.path.dirname(__file__), "ai_sos_config.json")
 
@@ -263,6 +264,50 @@ def display_suggestion_cards():
     # API results follow
     for item in frequent_requests_data:
         _make_dwell_card(suggestions_frame, item["request"])
+
+# ─────────────────────────────────────────────────────────
+#  SMART DEVICE CONTROLS
+# ─────────────────────────────────────────────────────────
+FIREBASE_URL_BASE = "https://facekey-85532-default-rtdb.asia-southeast1.firebasedatabase.app"
+
+def toggle_smart_device(node, state):
+    try:
+        url = f"{FIREBASE_URL_BASE}{node}.json"
+        requests.put(url, json=state, timeout=3)
+    except Exception as e:
+        print("Device control failed:", e)
+
+def check_smart_device_allocation():
+    try:
+        res = requests.post(DEVICE_ALLOC_URL, data={"pid": PATIENT_ID}, timeout=5)
+        data = res.json()
+        if data.get("status") == "ok" and data.get("allocated"):
+            node = data.get("firebase_node", "/light")
+            # Must run UI updates in the main thread
+            root.after(0, lambda: render_smart_device_controls(node))
+    except Exception as e:
+        print("Failed to get device allocation:", e)
+
+def render_smart_device_controls(node):
+    for w in smart_device_frame.winfo_children():
+        w.destroy()
+        
+    ctk.CTkFrame(smart_device_frame, fg_color="#1e3a5f", height=1).pack(fill=tk.X, pady=S(10))
+    ctk.CTkLabel(smart_device_frame, text="💡 Smart Device Control",
+                 font=ctk.CTkFont(size=S(16), weight="bold")).pack(anchor="w")
+                 
+    btn_frame = ctk.CTkFrame(smart_device_frame, fg_color="transparent")
+    btn_frame.pack(fill=tk.X, pady=S(5))
+    
+    on_btn = ctk.CTkButton(btn_frame, text="TURN ON", fg_color=SUCCESS_COLOR, height=S(40),
+                           hover_color="#059669", font=ctk.CTkFont(size=S(14), weight="bold"),
+                           command=lambda: toggle_smart_device(node, 1))
+    on_btn.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=S(5))
+    
+    off_btn = ctk.CTkButton(btn_frame, text="TURN OFF", fg_color=DANGER_COLOR, height=S(40),
+                            hover_color="#b91c1c", font=ctk.CTkFont(size=S(14), weight="bold"),
+                            command=lambda: toggle_smart_device(node, 0))
+    off_btn.pack(side=tk.RIGHT, fill=tk.X, expand=True, padx=S(5))
 
 # ─────────────────────────────────────────────────────────
 #  DWELL / GAZE FEEDBACK
@@ -597,6 +642,10 @@ ctk.CTkLabel(rp_inner, text="Hover & hold to send",
 basic_needs_frame = ctk.CTkFrame(rp_inner, fg_color="transparent")
 basic_needs_frame.pack(fill=tk.X)
 
+# Smart Device placeholder frame
+smart_device_frame = ctk.CTkFrame(rp_inner, fg_color="transparent")
+smart_device_frame.pack(fill=tk.X)
+
 # Divider and frequent section
 ctk.CTkFrame(rp_inner, fg_color="#1e3a5f", height=1).pack(fill=tk.X, pady=S(10))
 ctk.CTkLabel(rp_inner, text="✨ Frequent Requests",
@@ -624,6 +673,7 @@ for item in BASIC_NEEDS:
     _make_dwell_card(basic_needs_frame, item["request"], color="#1e3a5f", hover_color="#1d4ed8")
 
 threading.Thread(target=load_frequent_requests, daemon=True).start()
+threading.Thread(target=check_smart_device_allocation, daemon=True).start()
 search_entry.focus_set()
 
 try:

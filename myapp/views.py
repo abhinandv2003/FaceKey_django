@@ -123,6 +123,50 @@ def AdminViewFeedbacks(request):
     formatted_average = round(float(average_val), 1)
     return render(request, 'view_feedbacks.html', {'data': ob,'average': formatted_average})
 
+def AdminManageDevices(request):
+    ob = SmartDevice.objects.all()
+    allocations = DeviceAllocation.objects.all()
+    
+    device_data = []
+    for d in ob:
+        alloc = allocations.filter(DEVICE=d).first()
+        device_data.append({
+            'device': d,
+            'allocated_to': alloc.PATIENT.name if alloc else None,
+            'allocation_id': alloc.id if alloc else None
+        })
+        
+    patients = PatientTable.objects.all()
+    caretakers = CareTakerTable.objects.all()
+    
+    return render(request, 'view_smart_devices.html', {
+        'data': device_data,
+        'patients': patients,
+        'caretakers': caretakers
+    })
+
+def AdminDeallocateDevice(request, id):
+    alloc = DeviceAllocation.objects.get(id=id)
+    device = alloc.DEVICE
+    device.status = 'available'
+    device.save()
+    alloc.delete()
+    return redirect('/myapp/AdminManageDevices/')
+
+def AddSmartDevice(request):
+    if request.method == 'POST':
+        device_id = request.POST['device_id']
+        firebase_node = request.POST['firebase_node']
+        ob = SmartDevice()
+        ob.device_id = device_id
+        ob.firebase_node = firebase_node
+        ob.status = 'available'
+        ob.save()
+    return redirect('/myapp/AdminManageDevices/')
+
+def DeleteSmartDevice(request, id):
+    SmartDevice.objects.filter(id=id).delete()
+    return redirect('/myapp/AdminManageDevices/')
 
 ########################################
 @csrf_exempt
@@ -567,3 +611,104 @@ def CheckSOSAck(request):
         return JsonResponse({'status':'ok', 'sos_status': ob.status})
     except:
         return JsonResponse({'status':'fail'})
+
+import json
+@csrf_exempt
+def AllocateDevice(request):
+    try:
+        if request.body:
+            try:
+                data = json.loads(request.body)
+                pid = data.get('pid')
+                device_id = data.get('device_id')
+                cid = data.get('cid')
+            except:
+                pid = request.POST.get('pid')
+                device_id = request.POST.get('device_id')
+                cid = request.POST.get('cid')
+        else:
+            pid = request.POST.get('pid')
+            device_id = request.POST.get('device_id')
+            cid = request.POST.get('cid')
+            
+        patient = PatientTable.objects.get(id=pid)
+        caretaker = CareTakerTable.objects.get(LOGIN_id=cid)
+        device = SmartDevice.objects.get(id=device_id)
+        
+        allocation, created = DeviceAllocation.objects.get_or_create(DEVICE=device, defaults={'PATIENT':patient, 'CARETAKER':caretaker})
+        if not created:
+            allocation.PATIENT = patient
+            allocation.CARETAKER = caretaker
+            allocation.save()
+            
+        device.status = 'allocated'
+        device.save()
+            
+        return JsonResponse({'status': 'ok'})
+    except Exception as e:
+        return JsonResponse({'status': 'error', 'message': str(e)})
+
+@csrf_exempt
+def DeallocateDevice(request):
+    try:
+        if request.body:
+            try:
+                data = json.loads(request.body)
+                pid = data.get('pid')
+            except:
+                pid = request.POST.get('pid')
+        else:
+            pid = request.POST.get('pid')
+            
+        allocations = DeviceAllocation.objects.filter(PATIENT_id=pid)
+        for alloc in allocations:
+            device = alloc.DEVICE
+            device.status = 'available'
+            device.save()
+            alloc.delete()
+            
+        return JsonResponse({'status': 'ok'})
+    except Exception as e:
+        return JsonResponse({'status': 'error', 'message': str(e)})
+
+@csrf_exempt
+def GetDeviceAllocation(request):
+    try:
+        if request.body:
+            try:
+                data = json.loads(request.body)
+                pid = data.get('pid')
+            except:
+                pid = request.POST.get('pid')
+        else:
+            pid = request.POST.get('pid')
+            
+        if pid:
+            allocations = DeviceAllocation.objects.filter(PATIENT_id=pid)
+            if allocations.exists():
+                allocation = allocations.first()
+                return JsonResponse({
+                    'status': 'ok',
+                    'allocated': True,
+                    'device_id': allocation.DEVICE.device_id,
+                    'firebase_node': allocation.DEVICE.firebase_node
+                })
+        return JsonResponse({'status': 'ok', 'allocated': False})
+    except Exception as e:
+        return JsonResponse({'status': 'error', 'message': str(e)})
+        
+@csrf_exempt
+def GetAvailableDevices(request):
+    try:
+        devices = SmartDevice.objects.all()
+        res = []
+        for d in devices:
+            res.append({
+                'id': d.id,
+                'device_id': d.device_id,
+                'firebase_node': d.firebase_node,
+                'status': d.status
+            })
+        return JsonResponse({'status': 'ok', 'data': res})
+    except Exception as e:
+        return JsonResponse({'status': 'error', 'message': str(e)})

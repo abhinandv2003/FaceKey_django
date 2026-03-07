@@ -61,3 +61,12 @@ class SOSRequest(models.Model):
     reason = models.CharField(max_length=200, default='Patient requested immediate assistance') # AI reason
     date = models.DateField(auto_now_add=True)
 
+class SmartDevice(models.Model):
+    device_id = models.CharField(max_length=255)
+    firebase_node = models.CharField(max_length=255)
+    status = models.CharField(max_length=255, default='available')
+
+class DeviceAllocation(models.Model):
+    DEVICE = models.ForeignKey(SmartDevice, on_delete=models.CASCADE)
+    PATIENT = models.ForeignKey(PatientTable, on_delete=models.CASCADE)
+    CARETAKER = models.ForeignKey(CareTakerTable, on_delete=models.CASCADE)

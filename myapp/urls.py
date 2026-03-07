@@ -17,6 +17,10 @@ urlpatterns=[
     path('AdminViewDoubts/',views.AdminViewDoubts),
     path('ReplyDoubts/<id>/',views.ReplyDoubts),
     path('AdminViewFeedbacks/',views.AdminViewFeedbacks),
+    path('AdminManageDevices/',views.AdminManageDevices),
+    path('AddSmartDevice/',views.AddSmartDevice),
+    path('AdminDeallocateDevice/<id>/',views.AdminDeallocateDevice),
+    path('DeleteSmartDevice/<id>/',views.DeleteSmartDevice),
 
     path('FlutterLogin/',views.FlutterLogin),
     path('CareTakerRegistration/',views.CareTakerRegistration),
@@ -44,4 +48,10 @@ urlpatterns=[
     path('CheckSOS/',views.CheckSOS),
     path('AcknowledgeSOS/',views.AcknowledgeSOS),
     path('CheckSOSAck/',views.CheckSOSAck),
+
+    # Smart Device Endpoints
+    path('AllocateDevice/',views.AllocateDevice),
+    path('DeallocateDevice/',views.DeallocateDevice),
+    path('GetDeviceAllocation/',views.GetDeviceAllocation),
+    path('GetAvailableDevices/',views.GetAvailableDevices), # Needed for the Flutter app dropdown
 ]

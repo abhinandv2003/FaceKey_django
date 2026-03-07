@@ -1,10 +1,13 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Inquiry Console | FaceKey</title>
-    <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@300;500;700&family=Outfit:wght@300;400;600&display=swap" rel="stylesheet">
+    <link
+        href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@300;500;700&family=Outfit:wght@300;400;600&display=swap"
+        rel="stylesheet">
     <style>
         :root {
             --accent: #00f2ff;
@@ -15,81 +18,238 @@
             --text-dim: #666;
         }
 
-        * { margin: 0; padding: 0; box-sizing: border-box; }
-        body { background: var(--bg-deep); color: #e0e0e0; font-family: 'Outfit', sans-serif; display: flex; min-height: 100vh; }
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            background: var(--bg-deep);
+            color: #e0e0e0;
+            font-family: 'Outfit', sans-serif;
+            display: flex;
+            min-height: 100vh;
+        }
 
         /* --- SIDEBAR --- */
         aside {
-            width: 280px; background: var(--panel-bg); border-right: 1px solid var(--glass-border);
-            backdrop-filter: blur(25px); position: fixed; height: 100vh; padding: 2.5rem 1.5rem;
+            width: 280px;
+            background: var(--panel-bg);
+            border-right: 1px solid var(--glass-border);
+            backdrop-filter: blur(25px);
+            position: fixed;
+            height: 100vh;
+            padding: 2.5rem 1.5rem;
         }
-        .logo { font-family: 'Space Grotesk'; font-size: 1.4rem; font-weight: 700; letter-spacing: 3px; margin-bottom: 3.5rem; }
-        .logo span { color: var(--accent); }
-        .nav-links { list-style: none; }
-        .nav-links a { text-decoration: none; color: #555; font-size: 0.85rem; display: flex; padding: 14px 18px; border-radius: 12px; transition: 0.3s; }
-        .nav-links a.active { background: rgba(255,255,255,0.03); color: var(--accent); border-left: 4px solid var(--accent); }
+
+        .logo {
+            font-family: 'Space Grotesk';
+            font-size: 1.4rem;
+            font-weight: 700;
+            letter-spacing: 3px;
+            margin-bottom: 3.5rem;
+        }
+
+        .logo span {
+            color: var(--accent);
+        }
+
+        .nav-links {
+            list-style: none;
+        }
+
+        .nav-links a {
+            text-decoration: none;
+            color: #555;
+            font-size: 0.85rem;
+            display: flex;
+            padding: 14px 18px;
+            border-radius: 12px;
+            transition: 0.3s;
+        }
+
+        .nav-links a.active {
+            background: rgba(255, 255, 255, 0.03);
+            color: var(--accent);
+            border-left: 4px solid var(--accent);
+        }
 
         /* --- MAIN CONTENT --- */
-        main { margin-left: 280px; width: calc(100% - 280px); padding: 3rem 5%; }
+        main {
+            margin-left: 280px;
+            width: calc(100% - 280px);
+            padding: 3rem 5%;
+        }
 
-        header { margin-bottom: 4rem; border-bottom: 1px solid var(--glass-border); padding-bottom: 20px; }
-        header h1 { font-family: 'Space Grotesk'; font-size: 2.5rem; letter-spacing: -1px; }
+        header {
+            margin-bottom: 4rem;
+            border-bottom: 1px solid var(--glass-border);
+            padding-bottom: 20px;
+        }
+
+        header h1 {
+            font-family: 'Space Grotesk';
+            font-size: 2.5rem;
+            letter-spacing: -1px;
+        }
 
         /* --- DOUBT FEED --- */
-        .doubt-container { display: flex; flex-direction: column; gap: 30px; }
+        .doubt-container {
+            display: flex;
+            flex-direction: column;
+            gap: 30px;
+        }
 
         .doubt-thread {
-            display: grid; grid-template-columns: 80px 1fr; gap: 20px;
-            background: rgba(255,255,255,0.01); padding: 30px; border-radius: 30px;
-            border: 1px solid var(--glass-border); position: relative;
+            display: grid;
+            grid-template-columns: 80px 1fr;
+            gap: 20px;
+            background: rgba(255, 255, 255, 0.01);
+            padding: 30px;
+            border-radius: 30px;
+            border: 1px solid var(--glass-border);
+            position: relative;
         }
 
         .caretaker-hex {
-            width: 60px; height: 60px; border-radius: 18px; overflow: hidden;
+            width: 60px;
+            height: 60px;
+            border-radius: 18px;
+            overflow: hidden;
             border: 2px solid var(--premium-gold);
         }
-        .caretaker-hex img { width: 100%; height: 100%; object-fit: cover; }
 
-        .query-content h4 { font-family: 'Space Grotesk'; font-size: 1.1rem; color: #fff; margin-bottom: 5px; }
-        .query-user-meta { font-size: 0.75rem; color: var(--premium-gold); letter-spacing: 1px; margin-bottom: 15px; }
+        .caretaker-hex img {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+        }
 
-        .doubt-main { font-size: 1.05rem; color: #fff; margin-bottom: 10px; font-weight: 500; }
+        .query-content h4 {
+            font-family: 'Space Grotesk';
+            font-size: 1.1rem;
+            color: #fff;
+            margin-bottom: 5px;
+        }
+
+        .query-user-meta {
+            font-size: 0.75rem;
+            color: var(--premium-gold);
+            letter-spacing: 1px;
+            margin-bottom: 15px;
+        }
+
+        .doubt-main {
+            font-size: 1.05rem;
+            color: #fff;
+            margin-bottom: 10px;
+            font-weight: 500;
+        }
 
         .doubt-desc-box {
-            background: rgba(255,255,255,0.03); padding: 15px; border-radius: 12px;
-            font-size: 0.9rem; color: #888; border-left: 2px solid #333; margin-bottom: 20px;
+            background: rgba(255, 255, 255, 0.03);
+            padding: 15px;
+            border-radius: 12px;
+            font-size: 0.9rem;
+            color: #888;
+            border-left: 2px solid #333;
+            margin-bottom: 20px;
         }
 
         /* --- REPLY ARCHITECTURE --- */
         .admin-reply-zone {
-            margin-top: 20px; padding: 20px; background: rgba(0, 242, 255, 0.02);
-            border-radius: 20px; border: 1px solid rgba(0, 242, 255, 0.1);
+            margin-top: 20px;
+            padding: 20px;
+            background: rgba(0, 242, 255, 0.02);
+            border-radius: 20px;
+            border: 1px solid rgba(0, 242, 255, 0.1);
         }
-        .reply-header { font-size: 0.65rem; letter-spacing: 2px; color: var(--accent); margin-bottom: 8px; font-weight: 700; }
+
+        .reply-header {
+            font-size: 0.65rem;
+            letter-spacing: 2px;
+            color: var(--accent);
+            margin-bottom: 8px;
+            font-weight: 700;
+        }
 
         .btn-reply-trigger {
-            background: transparent; border: 1px solid var(--accent); color: var(--accent);
-            padding: 10px 20px; border-radius: 8px; cursor: pointer; font-size: 0.75rem;
-            font-weight: 700; transition: 0.3s;
+            background: transparent;
+            border: 1px solid var(--accent);
+            color: var(--accent);
+            padding: 10px 20px;
+            border-radius: 8px;
+            cursor: pointer;
+            font-size: 0.75rem;
+            font-weight: 700;
+            transition: 0.3s;
         }
-        .btn-reply-trigger:hover { background: var(--accent); color: #000; box-shadow: 0 0 20px var(--accent-glow); }
+
+        .btn-reply-trigger:hover {
+            background: var(--accent);
+            color: #000;
+            box-shadow: 0 0 20px var(--accent-glow);
+        }
 
         .status-pill {
-            position: absolute; top: 30px; right: 30px; font-size: 0.65rem;
-            padding: 5px 12px; border-radius: 4px; letter-spacing: 1px;
+            position: absolute;
+            top: 30px;
+            right: 30px;
+            font-size: 0.65rem;
+            padding: 5px 12px;
+            border-radius: 4px;
+            letter-spacing: 1px;
         }
-        .pill-pending { background: rgba(255, 179, 0, 0.1); color: #ffb300; border: 1px solid #ffb300; }
-        .pill-replied { background: rgba(0, 255, 136, 0.1); color: #00ff88; border: 1px solid #00ff88; }
+
+        .pill-pending {
+            background: rgba(255, 179, 0, 0.1);
+            color: #ffb300;
+            border: 1px solid #ffb300;
+        }
+
+        .pill-replied {
+            background: rgba(0, 255, 136, 0.1);
+            color: #00ff88;
+            border: 1px solid #00ff88;
+        }
 
         /* --- MODAL --- */
         .modal {
-            display: none; position: fixed; z-index: 1000; top: 0; left: 0; width: 100%; height: 100%;
-            background: rgba(0,0,0,0.95); backdrop-filter: blur(15px); align-items: center; justify-content: center;
+            display: none;
+            position: fixed;
+            z-index: 1000;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(0, 0, 0, 0.95);
+            backdrop-filter: blur(15px);
+            align-items: center;
+            justify-content: center;
         }
-        .modal-content { background: #0a0a0a; padding: 40px; border-radius: 30px; width: 550px; border: 1px solid var(--glass-border); }
-        textarea { width: 100%; padding: 20px; background: #111; border: 1px solid #222; color: #fff; border-radius: 15px; margin: 20px 0; outline: none; }
+
+        .modal-content {
+            background: #0a0a0a;
+            padding: 40px;
+            border-radius: 30px;
+            width: 550px;
+            border: 1px solid var(--glass-border);
+        }
+
+        textarea {
+            width: 100%;
+            padding: 20px;
+            background: #111;
+            border: 1px solid #222;
+            color: #fff;
+            border-radius: 15px;
+            margin: 20px 0;
+            outline: none;
+        }
     </style>
 </head>
+
 <body>
 
     <aside>
@@ -100,12 +260,14 @@
             <li><a href="/myapp/AdminViewComplaints/">COMPLAINTS</a></li>
             <li><a href="/myapp/AdminViewDoubts/" class="active">DOUBTS & REPLIES</a></li>
             <li><a href="/myapp/AdminViewFeedbacks/">FEEDBACK</a></li>
+            <li><a href="/myapp/AdminManageDevices/">SMART DEVICES</a></li>
         </ul>
     </aside>
 
     <main>
         <header>
-            <p style="color: var(--premium-gold); letter-spacing: 3px; font-size: 0.7rem; font-weight: 600;">INTELLECTUAL ASSISTANCE</p>
+            <p style="color: var(--premium-gold); letter-spacing: 3px; font-size: 0.7rem; font-weight: 600;">
+                INTELLECTUAL ASSISTANCE</p>
             <h1>Knowledge Base Queries</h1>
         </header>
 
@@ -113,9 +275,9 @@
             {% for i in data %}
             <div class="doubt-thread">
                 {% if i.reply == 'pending' %}
-                    <span class="status-pill pill-pending">AWAITING CLARIFICATION</span>
+                <span class="status-pill pill-pending">AWAITING CLARIFICATION</span>
                 {% else %}
-                    <span class="status-pill pill-replied">KNOWLEDGE UPDATED</span>
+                <span class="status-pill pill-replied">KNOWLEDGE UPDATED</span>
                 {% endif %}
 
                 <div class="caretaker-hex">
@@ -135,13 +297,15 @@
                     {% endif %}
 
                     {% if i.reply == 'pending' %}
-                        <button class="btn-reply-trigger" onclick="openDoubtModal('{{ i.id }}', '{{ i.doubt }}')">RESOLVE INQUIRY</button>
+                    <button class="btn-reply-trigger" onclick="openDoubtModal('{{ i.id }}', '{{ i.doubt }}')">RESOLVE
+                        INQUIRY</button>
                     {% else %}
-                        <div class="admin-reply-zone">
-                            <p class="reply-header">ADMINISTRATIVE RESOLUTION</p>
-                            <p style="font-size: 0.95rem; color: var(--accent); line-height: 1.6;">{{ i.reply }}</p>
-                            <button class="btn-reply-trigger" style="margin-top:15px; border-color: #333; color: #555;" onclick="openDoubtModal('{{ i.id }}', '{{ i.doubt }}')">REVISE ANSWER</button>
-                        </div>
+                    <div class="admin-reply-zone">
+                        <p class="reply-header">ADMINISTRATIVE RESOLUTION</p>
+                        <p style="font-size: 0.95rem; color: var(--accent); line-height: 1.6;">{{ i.reply }}</p>
+                        <button class="btn-reply-trigger" style="margin-top:15px; border-color: #333; color: #555;"
+                            onclick="openDoubtModal('{{ i.id }}', '{{ i.doubt }}')">REVISE ANSWER</button>
+                    </div>
                     {% endif %}
                 </div>
             </div>
@@ -158,8 +322,10 @@
                 {% csrf_token %}
                 <textarea name="reply" rows="6" placeholder="Type the definitive answer here..." required></textarea>
                 <div style="display: flex; gap: 10px;">
-                    <button type="submit" class="btn-reply-trigger" style="flex: 2; background: var(--accent); color: #000;">PATCH KNOWLEDGE</button>
-                    <button type="button" class="btn-reply-trigger" style="flex: 1;" onclick="closeModal()">ABORT</button>
+                    <button type="submit" class="btn-reply-trigger"
+                        style="flex: 2; background: var(--accent); color: #000;">PATCH KNOWLEDGE</button>
+                    <button type="button" class="btn-reply-trigger" style="flex: 1;"
+                        onclick="closeModal()">ABORT</button>
                 </div>
             </form>
         </div>
@@ -167,7 +333,7 @@
 
     <script>
         function openDoubtModal(id, doubtText) {
-            document.getElementById('doubtForm').action = "/myapp/ReplyDoubts/" + id+"/";
+            document.getElementById('doubtForm').action = "/myapp/ReplyDoubts/" + id + "/";
             document.getElementById('doubtPreview').innerText = '"' + doubtText + '"';
             document.getElementById('doubtModal').style.display = 'flex';
         }
@@ -177,4 +343,5 @@
         }
     </script>
 </body>
+
 </html>
