@@ -31,7 +31,7 @@ import warnings
 import asyncio
 import websockets
 import numpy as np
-from aiortc import RTCPeerConnection, RTCSessionDescription, VideoStreamTrack
+from aiortc import RTCPeerConnection, RTCSessionDescription, VideoStreamTrack, RTCConfiguration, RTCIceServer
 from aiortc.sdp import candidate_from_sdp
 from av import VideoFrame
 from config import get_server_url, get_ws_url_base
@@ -548,17 +548,22 @@ class FaceMouseTracker:
                         
                         if ptype == 'offer':
                             if pc: await pc.close()
-                            pc = RTCPeerConnection()
+                            
+                            # Use Google STUN servers so aiortc generates reflexive (public) IP candidates
+                            config = RTCConfiguration(iceServers=[
+                                RTCIceServer(urls=["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"])
+                            ])
+                            pc = RTCPeerConnection(configuration=config)
                             pc.addTrack(CustomVideoTrack(self))
                             
-                            @pc.on("icecandidate")
-                            async def on_ice(c):
-                                if c:
-                                    await ws.send(json.dumps({"type": "webrtc_signal", "target_caretaker_channel": src, "payload": {"type": "candidate", "sdpMid": c.sdpMid, "sdpMLineIndex": c.sdpMLineIndex, "candidate": c.candidate}}))
+                            # aiortc handles ICE gathering automatically when createAnswer is called.
+                            # We don't need a separate icecandidate event listener in Python for trickle ICE 
+                            # because aiortc currently just bundles candidates in the SDP answer.
                             
                             await pc.setRemoteDescription(RTCSessionDescription(sdp=payload['sdp'], type='offer'))
                             ans = await pc.createAnswer()
                             await pc.setLocalDescription(ans)
+                            # The full SDP (including gathered STUN candidates) will be sent back
                             await ws.send(json.dumps({"type": "webrtc_signal", "target_caretaker_channel": src, "payload": {"type": "answer", "sdp": pc.localDescription.sdp}}))
                         elif ptype == 'candidate' and pc:
                             try:
